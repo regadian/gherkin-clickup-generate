@@ -233,6 +233,28 @@ function formatHulyConnectionError(rawMsg: string, workspaceSlug: string): { sta
   };
 }
 
+function resolveModuleExport<T>(mod: any, exportName: string): T {
+  const fn = mod?.[exportName] ?? mod?.default?.[exportName] ?? mod?.default?.default?.[exportName];
+  if (typeof fn !== 'function') {
+    throw new Error(`Huly SDK export "${exportName}" is unavailable (got ${typeof fn}).`);
+  }
+  return fn as T;
+}
+
+async function loadHulySdk() {
+  const [apiClientMod, coreMod, rankMod] = await Promise.all([
+    import('@hcengineering/api-client'),
+    import('@hcengineering/core'),
+    import('@hcengineering/rank'),
+  ]);
+
+  return {
+    connect: resolveModuleExport<typeof import('@hcengineering/api-client').connect>(apiClientMod, 'connect'),
+    generateId: resolveModuleExport<typeof import('@hcengineering/core').generateId>(coreMod, 'generateId'),
+    makeRank: resolveModuleExport<typeof import('@hcengineering/rank').makeRank>(rankMod, 'makeRank'),
+  };
+}
+
 export function createApiApp(): Express {
   const app = express();
 
@@ -581,7 +603,7 @@ export function createApiApp(): Express {
 
     let client: any = null;
     try {
-      const { connect } = await import('@hcengineering/api-client');
+      const { connect } = await loadHulySdk();
       client = await connect(safeServerUrl, {
         email: String(email).trim(),
         password: String(password),
@@ -654,9 +676,7 @@ export function createApiApp(): Express {
     let client: any = null;
 
     try {
-      const { connect } = await import('@hcengineering/api-client');
-      const { generateId } = await import('@hcengineering/core');
-      const { makeRank } = await import('@hcengineering/rank');
+      const { connect, generateId, makeRank } = await loadHulySdk();
 
       client = await connect(safeServerUrl, {
         email: String(email).trim(),

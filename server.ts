@@ -10,6 +10,272 @@ async function startServer() {
   app.use(cors());
   app.use(express.json({ limit: '10mb' }));
 
+  // Helper: Validate external AI endpoint URL against SSRF targets
+  function validateExternalAiUrl(rawUrl: string | undefined, defaultUrl: string): string {
+    const candidate = (rawUrl && rawUrl.trim()) ? rawUrl.trim() : defaultUrl;
+    let parsed: URL;
+    try {
+      parsed = new URL(candidate);
+    } catch {
+      throw new Error('Invalid Base URL format.');
+    }
+    if (parsed.protocol !== 'https:') {
+      throw new Error('Base URL must use HTTPS.');
+    }
+    const hostname = parsed.hostname.toLowerCase();
+    const blockedHosts = ['localhost', '0.0.0.0', '::1', '[::1]', 'metadata.google.internal'];
+    if (blockedHosts.includes(hostname)) {
+      throw new Error('Base URL host is not allowed.');
+    }
+    // Block private IPv4 and link-local ranges
+    if (
+      /^127\./.test(hostname) ||
+      /^10\./.test(hostname) ||
+      /^192\.168\./.test(hostname) ||
+      /^169\.254\./.test(hostname) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(hostname) ||
+      /^fc00:/i.test(hostname) ||
+      /^fe80:/i.test(hostname)
+    ) {
+      throw new Error('Private or internal network addresses are not allowed.');
+    }
+    return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+  }
+
+  // API Route: DeepSeek AI Proxy
+  app.post('/api/ai/deepseek', async (req, res) => {
+    const { apiKey, baseUrl, model, messages, responseFormat, temperature } = req.body;
+
+    if (!apiKey || typeof apiKey !== 'string') {
+      return res.status(400).json({
+        success: false,
+        error: 'DeepSeek API Key is required.'
+      });
+    }
+
+    let host: string;
+    try {
+      host = validateExternalAiUrl(baseUrl, 'https://api.deepseek.com');
+    } catch (urlErr: any) {
+      return res.status(400).json({ success: false, error: urlErr.message });
+    }
+    const url = `${host}/chat/completions`;
+
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${apiKey.trim()}`
+        },
+        body: JSON.stringify({
+          model: model || 'deepseek-chat',
+          messages: messages || [],
+          response_format: responseFormat || undefined,
+          temperature: typeof temperature === 'number' ? temperature : 0.3
+        })
+      });
+
+      const data: any = await response.json();
+
+      if (!response.ok) {
+        const errorMsg = data?.error?.message || `DeepSeek API returned HTTP ${response.status}: ${JSON.stringify(data)}`;
+        return res.status(response.status).json({
+          success: false,
+          error: errorMsg
+        });
+      }
+
+      return res.json({
+        success: true,
+        data
+      });
+    } catch (err: any) {
+      console.error('DeepSeek proxy error:', err);
+      return res.status(500).json({
+        success: false,
+        error: err.message || 'Failed to connect to DeepSeek API endpoint'
+      });
+    }
+  });
+
+  // API Route: Anthropic Claude AI Proxy
+  app.post('/api/ai/claude', async (req, res) => {
+    const { apiKey, baseUrl, model, system, messages, maxTokens, temperature } = req.body;
+
+    if (!apiKey || typeof apiKey !== 'string') {
+      return res.status(400).json({
+        success: false,
+        error: 'Claude API Key is required.'
+      });
+    }
+
+    let host: string;
+    try {
+      host = validateExternalAiUrl(baseUrl, 'https://api.anthropic.com');
+    } catch (urlErr: any) {
+      return res.status(400).json({ success: false, error: urlErr.message });
+    }
+    const url = `${host}/v1/messages`;
+
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': apiKey.trim(),
+          'anthropic-version': '2023-06-01'
+        },
+        body: JSON.stringify({
+          model: model || 'claude-sonnet-4-20250514',
+          max_tokens: typeof maxTokens === 'number' ? maxTokens : 8192,
+          system: system || undefined,
+          messages: messages || [],
+          temperature: typeof temperature === 'number' ? temperature : 0.2
+        })
+      });
+
+      const data: any = await response.json();
+
+      if (!response.ok) {
+        const errorMsg = data?.error?.message || `Claude API returned HTTP ${response.status}: ${JSON.stringify(data)}`;
+        return res.status(response.status).json({
+          success: false,
+          error: errorMsg
+        });
+      }
+
+      return res.json({
+        success: true,
+        data
+      });
+    } catch (err: any) {
+      console.error('Claude proxy error:', err);
+      return res.status(500).json({
+        success: false,
+        error: err.message || 'Failed to connect to Anthropic Claude API endpoint'
+      });
+    }
+  });
+
+  // API Route: Key Validator (Gemini / DeepSeek / Claude)
+  app.post('/api/ai/validate', async (req, res) => {
+    const { provider, apiKey, baseUrl, model } = req.body;
+
+    if (!apiKey || typeof apiKey !== 'string') {
+      return res.status(400).json({ success: false, error: 'API key is required' });
+    }
+
+    const startTime = Date.now();
+
+    if (provider === 'deepseek') {
+      let host: string;
+      try {
+        host = validateExternalAiUrl(baseUrl, 'https://api.deepseek.com');
+      } catch (urlErr: any) {
+        return res.status(400).json({ success: false, error: urlErr.message });
+      }
+      try {
+        const response = await fetch(`${host}/chat/completions`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${apiKey.trim()}`
+          },
+          body: JSON.stringify({
+            model: model || 'deepseek-chat',
+            messages: [{ role: 'user', content: 'Ping' }],
+            max_tokens: 5
+          })
+        });
+
+        const data: any = await response.json();
+        if (!response.ok) {
+          return res.status(400).json({
+            success: false,
+            error: data?.error?.message || `Validation failed with status ${response.status}`
+          });
+        }
+
+        return res.json({
+          success: true,
+          provider: 'deepseek',
+          model: model || 'deepseek-chat',
+          latencyMs: Date.now() - startTime
+        });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          error: err.message || 'Failed to connect to DeepSeek API'
+        });
+      }
+    } else if (provider === 'claude') {
+      let host: string;
+      try {
+        host = validateExternalAiUrl(baseUrl, 'https://api.anthropic.com');
+      } catch (urlErr: any) {
+        return res.status(400).json({ success: false, error: urlErr.message });
+      }
+      try {
+        const response = await fetch(`${host}/v1/messages`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-api-key': apiKey.trim(),
+            'anthropic-version': '2023-06-01'
+          },
+          body: JSON.stringify({
+            model: model || 'claude-sonnet-4-20250514',
+            max_tokens: 10,
+            messages: [{ role: 'user', content: 'Ping' }]
+          })
+        });
+
+        const data: any = await response.json();
+        if (!response.ok) {
+          return res.status(400).json({
+            success: false,
+            error: data?.error?.message || `Validation failed with status ${response.status}`
+          });
+        }
+
+        return res.json({
+          success: true,
+          provider: 'claude',
+          model: model || 'claude-sonnet-4-20250514',
+          latencyMs: Date.now() - startTime
+        });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          error: err.message || 'Failed to connect to Anthropic Claude API'
+        });
+      }
+    } else {
+      // Validate Gemini
+      try {
+        const { GoogleGenAI } = await import('@google/genai');
+        const trimmedKey = apiKey.trim();
+        const ai = new GoogleGenAI({ apiKey: trimmedKey });
+        await ai.models.generateContent({
+          model: model || 'gemini-2.5-flash',
+          contents: 'Ping',
+        });
+        return res.json({
+          success: true,
+          provider: 'gemini',
+          model: model || 'gemini-2.5-flash',
+          latencyMs: Date.now() - startTime
+        });
+      } catch (err: any) {
+        return res.status(400).json({
+          success: false,
+          error: err.message || 'Failed to validate Gemini API Key'
+        });
+      }
+    }
+  });
+
   // API Route: Direct Import to Huly Test Management using @hcengineering/api-client
   app.post('/api/huly/import', async (req, res) => {
     const { serverUrl, workspace, email, password, spaceId, suiteId, testCases } = req.body;

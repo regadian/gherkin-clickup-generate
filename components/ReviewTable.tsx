@@ -24,7 +24,6 @@ export function normalizeNewlines(val: string): string {
 
 /**
  * Format string for TSV / Excel paste.
- * Quotes multiline values and escapes internal quotes.
  */
 function formatTSVField(val: string): string {
   if (!val) return '';
@@ -53,7 +52,7 @@ function parseTSVFromExcel(tsvText: string): TestCase[] {
     if (insideQuotes) {
       if (char === '"' && nextChar === '"') {
         currentCell += '"';
-        i++; // skip escaped quote
+        i++;
       } else if (char === '"') {
         insideQuotes = false;
       } else {
@@ -70,7 +69,7 @@ function parseTSVFromExcel(tsvText: string): TestCase[] {
         rows.push(currentRow);
         currentRow = [];
         currentCell = '';
-        i++; // skip \n
+        i++;
       } else if (char === '\n') {
         currentRow.push(currentCell.trim());
         rows.push(currentRow);
@@ -89,7 +88,6 @@ function parseTSVFromExcel(tsvText: string): TestCase[] {
 
   if (rows.length === 0) return [];
 
-  // Determine if row 0 is header
   let startIdx = 0;
   const firstRowLower = rows[0].map(c => c.toLowerCase());
   if (
@@ -105,15 +103,11 @@ function parseTSVFromExcel(tsvText: string): TestCase[] {
     const row = rows[r];
     if (row.length === 0 || (row.length === 1 && !row[0])) continue;
 
-    // Col 0: Task Name
     let title = row[0] || 'New Test Case';
-    // Remove prefixed tags if present e.g. [Web][Auth][Menu]
     title = title.replace(/^(\[[^\]]+\]\s*)+/, '').trim() || title;
 
-    // Col 1: Description (normalize literal \n)
     const description = normalizeNewlines(row[1] || '');
 
-    // Col 2: Priority
     const priorityStr = (row[2] || 'Medium').toLowerCase();
     let priority: TestCase['priority'] = 'Medium';
     if (priorityStr.includes('urgent')) priority = 'Urgent';
@@ -152,7 +146,6 @@ const ReviewTable: React.FC<ReviewTableProps> = ({
     setTimeout(() => setToastMessage(null), 3000);
   };
 
-  // Export to .xlsx file
   const handleExportExcel = () => {
     const data = testCases.map(tc => ({
       'Task Name': `[${platform || 'N/A'}][${packageName || 'N/A'}][${featureMenu || 'N/A'}] ${tc.title}`,
@@ -175,7 +168,7 @@ const ReviewTable: React.FC<ReviewTableProps> = ({
     ];
 
     XLSX.writeFile(workbook, `TestCases_${featureMenu || 'Review'}_${new Date().getTime()}.xlsx`);
-    showNotification('Excel file downloaded successfully!');
+    showNotification('Excel file downloaded.');
   };
 
   const handleAutoCleanLinebreaks = () => {
@@ -185,11 +178,10 @@ const ReviewTable: React.FC<ReviewTableProps> = ({
         description: normalizeNewlines(tc.description),
       }));
       onSetTestCases(cleaned);
-      showNotification('Automated linebreaks fixed! Descriptions formatted into clean multi-line text.');
+      showNotification('Linebreaks formatted into multi-line text.');
     }
   };
 
-  // Copy whole table formatted for Excel (TSV)
   const handleCopyTableTSV = async () => {
     const headers = ['Task Name', 'Description', 'Priority', 'Tags', 'Package'];
     const rows = testCases.map(tc => {
@@ -207,13 +199,12 @@ const ReviewTable: React.FC<ReviewTableProps> = ({
 
     try {
       await navigator.clipboard.writeText(tsvContent);
-      showNotification('Table copied to clipboard! Paste directly into Excel (Ctrl+V)');
+      showNotification('Table copied to clipboard for Excel.');
     } catch {
       showNotification('Failed to copy. Please try again.');
     }
   };
 
-  // Copy single row for Excel
   const handleCopyRowTSV = async (idx: number) => {
     const tc = testCases[idx];
     const fullTaskName = `[${platform || 'N/A'}][${packageName || 'N/A'}][${featureMenu || 'N/A'}] ${tc.title}`;
@@ -229,7 +220,7 @@ const ReviewTable: React.FC<ReviewTableProps> = ({
       await navigator.clipboard.writeText(rowTSV);
       setCopiedRowIndex(idx);
       setTimeout(() => setCopiedRowIndex(null), 2000);
-      showNotification(`Row #${idx + 1} copied for Excel!`);
+      showNotification(`Row #${idx + 1} copied for Excel.`);
     } catch {
       showNotification('Failed to copy row.');
     }
@@ -250,10 +241,10 @@ const ReviewTable: React.FC<ReviewTableProps> = ({
 
     if (mode === 'replace' && onSetTestCases) {
       onSetTestCases(parsed);
-      showNotification(`Replaced with ${parsed.length} test cases from Excel!`);
+      showNotification(`Replaced with ${parsed.length} test cases from Excel.`);
     } else if (mode === 'append' && onSetTestCases) {
       onSetTestCases([...testCases, ...parsed]);
-      showNotification(`Added ${parsed.length} new test cases from Excel!`);
+      showNotification(`Added ${parsed.length} test cases from Excel.`);
     }
 
     setPastedText('');
@@ -262,174 +253,152 @@ const ReviewTable: React.FC<ReviewTableProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Toast Notification Banner */}
       {toastMessage && (
-        <div className="fixed top-4 right-4 z-50 bg-emerald-600 text-white px-4 py-3 rounded-lg shadow-2xl flex items-center gap-2 border border-emerald-400 animate-bounce">
-          <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <div className="fixed bottom-5 right-5 z-50 bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 px-4 py-2.5 rounded-lg shadow-lg flex items-center gap-2 text-xs font-medium">
+          <svg className="w-4 h-4 text-teal-400 dark:text-teal-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
           </svg>
-          <span className="text-xs font-semibold">{toastMessage}</span>
+          <span>{toastMessage}</span>
         </div>
       )}
 
       {/* Action Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-800/80 p-3 rounded-lg border border-slate-700">
-        <div className="flex items-center gap-2">
-          <span className="text-xs text-slate-400 font-medium">
-            Total: <strong className="text-indigo-400">{testCases.length}</strong> Test Cases
+      <div className="flex flex-wrap items-center justify-between gap-3 py-2 border-b border-zinc-200 dark:border-zinc-800">
+        <div className="flex items-center gap-3">
+          <span className="text-xs text-zinc-500 dark:text-zinc-400 font-mono tabular-nums">
+            {testCases.length} rows
           </span>
           {onAddTestCase && (
             <button
+              type="button"
               onClick={onAddTestCase}
-              className="px-2.5 py-1 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded text-xs font-medium transition-colors flex items-center gap-1 border border-slate-600"
-              title="Add a blank row"
+              className="px-3 py-1.5 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              + Add Row
+              Add Row
             </button>
           )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* Clean Linebreaks */}
           <button
+            type="button"
             onClick={handleAutoCleanLinebreaks}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-600/80 hover:bg-amber-500 text-white rounded-md text-xs font-semibold transition-colors shadow-md shadow-amber-600/20"
-            title="Convert literal \\n into clean multi-line text for Excel & Google Sheets"
+            className="px-3 py-1.5 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-300 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            title="Convert literal \n into multi-line text"
           >
-            <span>🧹</span>
             Format Linebreaks
           </button>
 
-          {/* Copy Table TSV for Excel */}
           <button
+            type="button"
             onClick={handleCopyTableTSV}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-md text-xs font-semibold transition-colors shadow-md shadow-indigo-600/20"
-            title="Copy entire table to clipboard for pasting directly into Excel or Google Sheets"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-zinc-900 dark:bg-zinc-100 hover:bg-zinc-800 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
-            </svg>
-            Copy Table for Excel
+            Copy Table
           </button>
 
-          {/* Paste from Excel */}
           <button
+            type="button"
             onClick={() => setShowPasteModal(true)}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-md text-xs font-semibold transition-colors border border-slate-600"
-            title="Paste cells copied from Excel or Google Sheets"
+            className="px-3 py-1.5 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-300 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
-            </svg>
             Paste from Excel
           </button>
 
-          {/* Export to Excel File */}
           <button
+            type="button"
             onClick={handleExportExcel}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-md text-xs font-semibold transition-colors shadow-md shadow-emerald-600/20"
-            title="Download .xlsx file"
+            className="px-3 py-1.5 bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 text-white rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a2 2 0 002 2h12a2 2 0 002-2v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-            </svg>
-            Export .XLSX
+            Export XLSX
           </button>
         </div>
       </div>
 
       {/* Main Table */}
       {testCases.length === 0 ? (
-        <div className="p-8 text-center text-slate-500 border border-slate-800 rounded-xl bg-slate-900/40 space-y-3">
-          <p className="text-sm">No test cases to display in Table Mode.</p>
+        <div className="p-10 text-center text-zinc-500 dark:text-zinc-400 border border-dashed border-zinc-300 dark:border-zinc-800 rounded-xl bg-zinc-50/50 dark:bg-zinc-950/50 space-y-3">
+          <p className="text-sm">No test cases match the current table view.</p>
           <button
+            type="button"
             onClick={() => setShowPasteModal(true)}
-            className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-medium"
+            className="px-4 py-2 bg-teal-700 hover:bg-teal-800 text-white rounded-lg text-xs font-medium cursor-pointer"
           >
             Paste Rows from Excel
           </button>
         </div>
       ) : (
-        <div className="overflow-x-auto border border-slate-700 rounded-xl bg-slate-900/60 shadow-inner">
-          <table className="w-full text-left border-collapse min-w-[1000px]">
+        <div className="overflow-x-auto border border-zinc-200 dark:border-zinc-800 rounded-xl bg-white dark:bg-zinc-950">
+          <table className="w-full text-left border-collapse min-w-[960px]">
             <thead>
-              <tr className="bg-slate-800/80 text-slate-400 text-xs font-bold uppercase tracking-wider select-none">
-                <th className="px-3 py-3 border-b border-slate-700 w-12 text-center">#</th>
-                <th className="px-4 py-3 border-b border-slate-700 w-1/4">Task Name</th>
-                <th className="px-4 py-3 border-b border-slate-700 w-2/5">Description</th>
-                <th className="px-4 py-3 border-b border-slate-700 w-32">Priority</th>
-                <th className="px-4 py-3 border-b border-slate-700 w-28">Tags</th>
-                <th className="px-4 py-3 border-b border-slate-700 w-28">Package</th>
-                <th className="px-3 py-3 border-b border-slate-700 w-24 text-right">Actions</th>
+              <tr className="bg-zinc-50 dark:bg-zinc-900 text-zinc-500 dark:text-zinc-400 text-xs font-semibold border-b border-zinc-200 dark:border-zinc-800 select-none">
+                <th className="px-3 py-3 w-12 text-center">#</th>
+                <th className="px-4 py-3 w-1/4">Task Name</th>
+                <th className="px-4 py-3 w-2/5">Description</th>
+                <th className="px-4 py-3 w-32">Priority</th>
+                <th className="px-4 py-3 w-28">Tag</th>
+                <th className="px-4 py-3 w-28">Package</th>
+                <th className="px-3 py-3 w-24 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="text-sm divide-y divide-slate-800">
+            <tbody className="text-sm divide-y divide-zinc-100 dark:divide-zinc-800">
               {testCases.map((tc, idx) => (
-                <tr key={idx} className="hover:bg-slate-800/50 transition-colors group">
-                  {/* Row Number */}
-                  <td className="px-3 py-4 align-top text-center text-xs text-slate-500 font-mono">
+                <tr key={idx} className="hover:bg-zinc-50/80 dark:hover:bg-zinc-900/60 transition-colors">
+                  <td className="px-3 py-3.5 align-top text-center text-xs text-zinc-400 font-mono tabular-nums">
                     {idx + 1}
                   </td>
 
-                  {/* Task Name */}
-                  <td className="px-4 py-4 align-top">
+                  <td className="px-4 py-3.5 align-top">
                     <input
-                      className="bg-transparent border border-transparent focus:border-indigo-500 focus:bg-slate-950/80 w-full text-gray-200 outline-none p-1.5 rounded transition-all font-semibold"
+                      className="bg-transparent border border-transparent focus:border-teal-600 focus:bg-white dark:focus:bg-zinc-900 w-full text-zinc-900 dark:text-zinc-100 outline-none p-1.5 rounded transition-colors font-medium text-sm"
                       value={tc.title}
                       onChange={(e) => handleEdit(idx, 'title', e.target.value)}
                       placeholder="Task Title"
                     />
-                    <div className="text-[10px] text-slate-500 mt-1 font-mono truncate max-w-[280px]">
-                      Prefix: [{platform || 'N/A'}][{packageName || 'N/A'}][{featureMenu || 'N/A'}]
+                    <div className="text-[11px] text-zinc-400 dark:text-zinc-500 mt-1 font-mono truncate max-w-[260px]">
+                      [{platform || 'N/A'}][{packageName || 'N/A'}][{featureMenu || 'N/A'}]
                     </div>
                   </td>
 
-                  {/* Description */}
-                  <td className="px-4 py-4 align-top">
+                  <td className="px-4 py-3.5 align-top">
                     <textarea
-                      className="bg-transparent border border-transparent focus:border-indigo-500 focus:bg-slate-950/80 w-full text-gray-300 outline-none p-1.5 rounded text-xs min-h-[90px] font-mono resize-y leading-relaxed transition-all"
+                      className="bg-transparent border border-transparent focus:border-teal-600 focus:bg-white dark:focus:bg-zinc-900 w-full text-zinc-700 dark:text-zinc-300 outline-none p-1.5 rounded text-xs min-h-[88px] font-mono resize-y leading-relaxed transition-colors"
                       value={normalizeNewlines(tc.description)}
                       onChange={(e) => handleEdit(idx, 'description', e.target.value)}
                       placeholder="Gherkin scenario steps..."
                     />
                   </td>
 
-                  {/* Priority */}
-                  <td className="px-4 py-4 align-top">
+                  <td className="px-4 py-3.5 align-top">
                     <select
-                      className="bg-slate-800 border border-slate-700 rounded px-2.5 py-1 text-xs text-gray-200 outline-none focus:border-indigo-500 font-medium"
+                      className="bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded-md px-2.5 py-1 text-xs text-zinc-800 dark:text-zinc-200 outline-none focus:border-teal-600 font-medium"
                       value={tc.priority}
                       onChange={(e) => handleEdit(idx, 'priority', e.target.value as any)}
                     >
-                      <option value="Urgent">🔴 Urgent</option>
-                      <option value="High">🟠 High</option>
-                      <option value="Medium">🟡 Medium</option>
-                      <option value="Low">🔵 Low</option>
+                      <option value="Urgent">Urgent</option>
+                      <option value="High">High</option>
+                      <option value="Medium">Medium</option>
+                      <option value="Low">Low</option>
                     </select>
                   </td>
 
-                  {/* Tags */}
-                  <td className="px-4 py-4 align-top">
-                    <span className="px-2 py-1 bg-slate-800/90 text-slate-300 rounded text-[11px] font-mono inline-block border border-slate-700">
-                      {clickUpTag || 'N/A'}
-                    </span>
+                  <td className="px-4 py-3.5 align-top text-xs font-mono text-zinc-600 dark:text-zinc-400">
+                    {clickUpTag || '—'}
                   </td>
 
-                  {/* Package */}
-                  <td className="px-4 py-4 align-top text-slate-300 text-xs font-mono">
-                    {packageName || 'N/A'}
+                  <td className="px-4 py-3.5 align-top text-xs font-mono text-zinc-600 dark:text-zinc-400">
+                    {packageName || '—'}
                   </td>
 
-                  {/* Row Actions */}
-                  <td className="px-3 py-4 align-top text-right">
+                  <td className="px-3 py-3.5 align-top text-right">
                     <div className="flex items-center justify-end gap-1.5">
-                      {/* Copy Single Row for Excel */}
                       <button
+                        type="button"
                         onClick={() => handleCopyRowTSV(idx)}
-                        className={`p-1.5 rounded text-xs transition-colors ${
+                        className={`p-1.5 rounded text-xs transition-colors cursor-pointer ${
                           copiedRowIndex === idx
-                            ? 'bg-emerald-600 text-white'
-                            : 'bg-slate-800 text-slate-400 hover:text-white hover:bg-slate-700'
+                            ? 'bg-teal-700 text-white'
+                            : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white'
                         }`}
                         title="Copy this row for Excel"
                       >
@@ -444,11 +413,11 @@ const ReviewTable: React.FC<ReviewTableProps> = ({
                         )}
                       </button>
 
-                      {/* Delete Row */}
                       {onDeleteTestCase && (
                         <button
+                          type="button"
                           onClick={() => onDeleteTestCase(idx)}
-                          className="p-1.5 bg-slate-800 text-slate-400 hover:text-red-400 hover:bg-slate-700 rounded text-xs transition-colors"
+                          className="p-1.5 bg-zinc-100 dark:bg-zinc-800 text-zinc-500 hover:text-red-600 dark:hover:text-red-400 rounded text-xs transition-colors cursor-pointer"
                           title="Delete test case"
                         >
                           <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -467,25 +436,23 @@ const ReviewTable: React.FC<ReviewTableProps> = ({
 
       {/* Paste Modal */}
       {showPasteModal && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-700 rounded-xl max-w-2xl w-full p-6 space-y-4 shadow-2xl">
-            <div className="flex justify-between items-center border-b border-slate-800 pb-3">
-              <h3 className="text-lg font-bold text-indigo-400 flex items-center gap-2">
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
-                </svg>
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl max-w-2xl w-full p-6 space-y-4 shadow-xl">
+            <div className="flex justify-between items-center border-b border-zinc-200 dark:border-zinc-800 pb-3">
+              <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
                 Paste Table Data from Excel
               </h3>
               <button
+                type="button"
                 onClick={() => setShowPasteModal(false)}
-                className="text-slate-400 hover:text-white text-xl font-bold"
+                className="text-zinc-400 hover:text-zinc-700 dark:hover:text-white text-xl leading-none cursor-pointer"
               >
                 &times;
               </button>
             </div>
 
-            <p className="text-xs text-slate-400">
-              Copy rows from Excel or Google Sheets (columns: <strong>Task Name</strong>, <strong>Description</strong>, <strong>Priority</strong>) and paste them in the box below:
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+              Copy rows from Excel or Google Sheets (columns: Task Name, Description, Priority) and paste them below:
             </p>
 
             <textarea
@@ -493,27 +460,30 @@ const ReviewTable: React.FC<ReviewTableProps> = ({
               onChange={(e) => setPastedText(e.target.value)}
               placeholder={`Task Name\tDescription\tPriority\nLogin Valid\tGiven user on login page...\tHigh`}
               rows={8}
-              className="w-full bg-slate-950 border border-slate-800 rounded-lg p-3 text-xs text-slate-200 font-mono outline-none focus:border-indigo-500"
+              className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-lg p-3 text-xs text-zinc-800 dark:text-zinc-200 font-mono outline-none focus:border-teal-600"
             />
 
-            <div className="flex items-center justify-end gap-3 pt-2">
+            <div className="flex items-center justify-end gap-2.5 pt-2">
               <button
+                type="button"
                 onClick={() => setShowPasteModal(false)}
-                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-md text-xs font-semibold"
+                className="px-4 py-2 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-300 rounded-lg text-xs font-medium cursor-pointer"
               >
                 Cancel
               </button>
               <button
+                type="button"
                 onClick={() => handleProcessPastedData('append')}
                 disabled={!pastedText.trim()}
-                className="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-white rounded-md text-xs font-semibold disabled:opacity-50"
+                className="px-4 py-2 bg-zinc-900 dark:bg-zinc-700 hover:bg-zinc-800 text-white rounded-lg text-xs font-medium disabled:opacity-40 cursor-pointer"
               >
-                + Append Rows
+                Append Rows
               </button>
               <button
+                type="button"
                 onClick={() => handleProcessPastedData('replace')}
                 disabled={!pastedText.trim()}
-                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-md text-xs font-semibold disabled:opacity-50"
+                className="px-4 py-2 bg-teal-700 hover:bg-teal-800 text-white rounded-lg text-xs font-medium disabled:opacity-40 cursor-pointer"
               >
                 Replace Table
               </button>

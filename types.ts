@@ -1,4 +1,22 @@
 
+export type AIProvider = 'gemini' | 'deepseek' | 'claude';
+
+export type QAPersona = 'comprehensive' | 'bdd-outline' | 'edge-cases-security' | 'api-backend' | 'mobile-ui';
+
+export interface AIConfig {
+  provider: AIProvider;
+  geminiApiKey: string;
+  geminiModel: string;
+  deepseekApiKey: string;
+  deepseekModel: string;
+  deepseekBaseUrl: string;
+  claudeApiKey: string;
+  claudeModel: string;
+  claudeBaseUrl: string;
+  qaPersona: QAPersona;
+  customInstructions?: string;
+}
+
 export interface TestCase {
   title: string;
   description: string;
@@ -30,3 +48,4 @@ export interface Attachment {
   data: string;
   mimeType: string;
 }
+

@@ -1,6 +1,6 @@
-import React, { useState, useRef } from 'react';
-import { TestCase, ClickUpResult, SyncResult, Attachment, IntegrationTarget } from './types';
-import { generateTestCases } from './services/geminiService';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { TestCase, ClickUpResult, SyncResult, Attachment, IntegrationTarget, AIProvider, QAPersona, AIConfig } from './types';
+import { generateTestCases, validateAIConnection, QA_PERSONA_DESCRIPTIONS } from './services/aiService';
 import { createClickUpTask } from './services/clickupService';
 import {
   createHulyTask,
@@ -19,19 +19,13 @@ import TestCaseCard from './components/TestCaseCard';
 import Select from './components/Select';
 import ReviewTable from './components/ReviewTable';
 import {
-  Sparkles,
-  Settings2,
   Send,
-  Download,
   Copy,
   ExternalLink,
   Key,
-  Layers,
   FileSpreadsheet,
   FileText,
-  Zap,
   CheckCircle2,
-  Info,
   Server,
   FolderKanban,
   Table,
@@ -40,21 +34,77 @@ import {
   ChevronUp,
   Paperclip,
   Trash2,
-  Lock,
-  Mail,
-  ShieldCheck,
-  Tag
+  RefreshCw,
+  AlertCircle,
+  Sun,
+  Moon,
+  Search,
+  Layers,
+  X
 } from 'lucide-react';
 
+const SAMPLE_PROMPT = `Feature: User Sign-In & Session Lockout
+- Users can sign in using registered email and password.
+- Show inline validation if email format is invalid or password is empty.
+- Lock account for 15 minutes after 5 consecutive failed login attempts and display remaining cooldown time.
+- Support "Remember me" for 30-day session persistence and redirect to /dashboard after successful authentication.`;
+
 const App: React.FC = () => {
+  // Theme state (Light-first fresh studio aesthetic, switchable to Dark)
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    try {
+      const saved = localStorage.getItem('qa_studio_theme');
+      if (saved === 'dark' || saved === 'light') return saved;
+    } catch {
+      // ignore
+    }
+    return 'light';
+  });
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === 'dark') {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+    try {
+      localStorage.setItem('qa_studio_theme', theme);
+    } catch {
+      // ignore
+    }
+  }, [theme]);
+
   const [prompt, setPrompt] = useState('');
+  const promptRef = useRef<HTMLTextAreaElement>(null);
+
+  // AI Provider & Model Configuration
+  const [aiProvider, setAiProvider] = useState<AIProvider>('gemini');
   const [geminiApiKey, setGeminiApiKey] = useState('');
+  const [geminiModel, setGeminiModel] = useState('gemini-2.5-flash');
+  const [deepseekApiKey, setDeepseekApiKey] = useState('');
+  const [deepseekModel, setDeepseekModel] = useState('deepseek-chat');
+  const [deepseekBaseUrl, setDeepseekBaseUrl] = useState('https://api.deepseek.com');
+  const [claudeApiKey, setClaudeApiKey] = useState('');
+  const [claudeModel, setClaudeModel] = useState('claude-sonnet-4-20250514');
+  const [claudeBaseUrl, setClaudeBaseUrl] = useState('https://api.anthropic.com');
+  const [qaPersona, setQaPersona] = useState<QAPersona>('comprehensive');
+  const [customInstructions, setCustomInstructions] = useState('');
+  const [showAdvancedAISettings, setShowAdvancedAISettings] = useState(false);
+
+  // Key validation state
+  const [isValidatingKey, setIsValidatingKey] = useState(false);
+  const [validationResult, setValidationResult] = useState<{ valid: boolean; message: string } | null>(null);
+
+  // Execution & UI state
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [testCases, setTestCases] = useState<TestCase[]>([]);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [viewMode, setViewMode] = useState<'card' | 'table'>('card');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [priorityFilter, setPriorityFilter] = useState<'ALL' | TestCase['priority']>('ALL');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Target Platform Selector
@@ -90,6 +140,140 @@ const App: React.FC = () => {
   const [clickUpTag, setClickUpTag] = useState('');
   const [clickUpType, setClickUpType] = useState('Test Case');
   const [executionType, setExecutionType] = useState('Manual');
+
+  // Load saved preferences from localStorage on mount
+  useEffect(() => {
+    try {
+      const savedProvider = localStorage.getItem('ai_provider');
+      if (savedProvider === 'gemini' || savedProvider === 'deepseek' || savedProvider === 'claude') {
+        setAiProvider(savedProvider);
+      }
+
+      const savedGeminiKey = localStorage.getItem('gemini_api_key');
+      if (savedGeminiKey) setGeminiApiKey(savedGeminiKey);
+
+      const savedGeminiModel = localStorage.getItem('gemini_model');
+      if (savedGeminiModel) setGeminiModel(savedGeminiModel);
+
+      const savedDeepseekKey = localStorage.getItem('deepseek_api_key');
+      if (savedDeepseekKey) setDeepseekApiKey(savedDeepseekKey);
+
+      const savedDeepseekModel = localStorage.getItem('deepseek_model');
+      if (savedDeepseekModel) setDeepseekModel(savedDeepseekModel);
+
+      const savedDeepseekBase = localStorage.getItem('deepseek_base_url');
+      if (savedDeepseekBase) setDeepseekBaseUrl(savedDeepseekBase);
+
+      const savedClaudeKey = localStorage.getItem('claude_api_key');
+      if (savedClaudeKey) setClaudeApiKey(savedClaudeKey);
+
+      const savedClaudeModel = localStorage.getItem('claude_model');
+      if (savedClaudeModel) setClaudeModel(savedClaudeModel);
+
+      const savedClaudeBase = localStorage.getItem('claude_base_url');
+      if (savedClaudeBase) setClaudeBaseUrl(savedClaudeBase);
+
+      const savedPersona = localStorage.getItem('qa_persona');
+      if (savedPersona && QA_PERSONA_DESCRIPTIONS[savedPersona as QAPersona]) {
+        setQaPersona(savedPersona as QAPersona);
+      }
+
+      const savedPlatform = localStorage.getItem('saved_platform');
+      if (savedPlatform) setPlatform(savedPlatform);
+
+      const savedPackage = localStorage.getItem('saved_package');
+      if (savedPackage) setPackageName(savedPackage);
+
+      const savedHulyUrl = localStorage.getItem('huly_server_url');
+      if (savedHulyUrl) setHulyServerUrl(savedHulyUrl);
+
+      const savedHulyEmail = localStorage.getItem('huly_email');
+      if (savedHulyEmail) setHulyEmail(savedHulyEmail);
+
+      const savedHulyWs = localStorage.getItem('huly_workspace_id');
+      if (savedHulyWs) setHulyWorkspaceId(savedHulyWs);
+
+      const savedHulyProj = localStorage.getItem('huly_project_id');
+      if (savedHulyProj) setHulyProjectId(savedHulyProj);
+    } catch {
+      // Ignore localStorage errors
+    }
+  }, []);
+
+  // Save changes to localStorage
+  useEffect(() => {
+    try {
+      localStorage.setItem('ai_provider', aiProvider);
+      if (geminiApiKey) localStorage.setItem('gemini_api_key', geminiApiKey);
+      if (geminiModel) localStorage.setItem('gemini_model', geminiModel);
+      if (deepseekApiKey) localStorage.setItem('deepseek_api_key', deepseekApiKey);
+      if (deepseekModel) localStorage.setItem('deepseek_model', deepseekModel);
+      if (deepseekBaseUrl) localStorage.setItem('deepseek_base_url', deepseekBaseUrl);
+      if (claudeApiKey) localStorage.setItem('claude_api_key', claudeApiKey);
+      if (claudeModel) localStorage.setItem('claude_model', claudeModel);
+      if (claudeBaseUrl) localStorage.setItem('claude_base_url', claudeBaseUrl);
+      if (qaPersona) localStorage.setItem('qa_persona', qaPersona);
+      if (platform) localStorage.setItem('saved_platform', platform);
+      if (packageName) localStorage.setItem('saved_package', packageName);
+      if (hulyServerUrl) localStorage.setItem('huly_server_url', hulyServerUrl);
+      if (hulyEmail) localStorage.setItem('huly_email', hulyEmail);
+      if (hulyWorkspaceId) localStorage.setItem('huly_workspace_id', hulyWorkspaceId);
+      if (hulyProjectId) localStorage.setItem('huly_project_id', hulyProjectId);
+    } catch {
+      // Ignore localStorage errors
+    }
+  }, [
+    aiProvider,
+    geminiApiKey,
+    geminiModel,
+    deepseekApiKey,
+    deepseekModel,
+    deepseekBaseUrl,
+    claudeApiKey,
+    claudeModel,
+    claudeBaseUrl,
+    qaPersona,
+    platform,
+    packageName,
+    hulyServerUrl,
+    hulyEmail,
+    hulyWorkspaceId,
+    hulyProjectId,
+  ]);
+
+  const activeAIConfig: AIConfig = {
+    provider: aiProvider,
+    geminiApiKey,
+    geminiModel,
+    deepseekApiKey,
+    deepseekModel,
+    deepseekBaseUrl,
+    claudeApiKey,
+    claudeModel,
+    claudeBaseUrl,
+    qaPersona,
+    customInstructions
+  };
+
+  const activeProviderLabel =
+    aiProvider === 'claude' ? 'Anthropic Claude' : aiProvider === 'deepseek' ? 'DeepSeek AI' : 'Google Gemini';
+
+  const activeApiKey =
+    aiProvider === 'claude' ? claudeApiKey : aiProvider === 'deepseek' ? deepseekApiKey : geminiApiKey;
+
+  const activeModelName =
+    aiProvider === 'claude' ? claudeModel : aiProvider === 'deepseek' ? deepseekModel : geminiModel;
+
+  const filteredIndexedCases = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return testCases
+      .map((tc, index) => ({ tc, index }))
+      .filter(({ tc }) => {
+        if (priorityFilter !== 'ALL' && tc.priority !== priorityFilter) return false;
+        if (!q) return true;
+        return tc.title.toLowerCase().includes(q) || tc.description.toLowerCase().includes(q);
+      });
+  }, [testCases, searchQuery, priorityFilter]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
@@ -137,20 +321,63 @@ const App: React.FC = () => {
     }
   };
 
-  const handleGenerate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if ((!prompt && attachments.length === 0) || !geminiApiKey) {
-      setError('Please provide feature description and Gemini API Key.');
+  // Test API Key Connection
+  const handleValidateKey = async () => {
+    if (!activeApiKey) {
+      setError(`Silakan masukkan API Key ${activeProviderLabel} terlebih dahulu.`);
       return;
     }
+
+    setIsValidatingKey(true);
+    setValidationResult(null);
+    setError(null);
+
+    try {
+      const res = await validateAIConnection(activeAIConfig);
+      if (res.valid) {
+        setValidationResult({
+          valid: true,
+          message: `Koneksi ${activeProviderLabel} valid (${res.latencyMs || 0}ms)`
+        });
+      } else {
+        setValidationResult({
+          valid: false,
+          message: res.error || 'Gagal memvalidasi API Key.'
+        });
+      }
+    } catch (err: any) {
+      setValidationResult({
+        valid: false,
+        message: err.message || 'Gagal terhubung ke API'
+      });
+    } finally {
+      setIsValidatingKey(false);
+    }
+  };
+
+  const handleGenerate = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!activeApiKey) {
+      setError(`Silakan masukkan API Key ${activeProviderLabel}.`);
+      return;
+    }
+
+    if (!prompt && attachments.length === 0) {
+      setError('Silakan masukkan deskripsi fitur (Feature Requirements) atau unggah screenshot.');
+      promptRef.current?.focus();
+      return;
+    }
+
     setIsLoading(true);
     setError(null);
     setSuccessMessage(null);
     setTestCases([]);
     setSyncResults([]);
+
     try {
-      const generated = await generateTestCases(prompt, geminiApiKey, attachments);
+      const generated = await generateTestCases(prompt, activeAIConfig, attachments);
       setTestCases(generated);
+      setSuccessMessage(`Berhasil menghasilkan ${generated.length} test case menggunakan ${activeProviderLabel} (${activeModelName}).`);
     } catch (err: any) {
       setError(err.message || 'Generation failed');
     } finally {
@@ -182,7 +409,7 @@ const App: React.FC = () => {
         })
       );
       setSyncResults(results);
-      setSuccessMessage(`Finished syncing ${testCases.length} tasks to ClickUp!`);
+      setSuccessMessage(`Finished syncing ${testCases.length} tasks to ClickUp.`);
     } catch (err: any) {
       setError(err.message || 'Error syncing to ClickUp');
     } finally {
@@ -190,7 +417,6 @@ const App: React.FC = () => {
     }
   };
 
-  // Handle changes to Server URL and auto-parse workspace, space, and suite IDs if pasted
   const handleServerUrlChange = (val: string) => {
     setHulyServerUrl(val);
     const parsed = parseHulyUrl(val);
@@ -205,7 +431,6 @@ const App: React.FC = () => {
     }
   };
 
-  // Login to Self-Hosted or Cloud Huly using Email & Password
   const handleHulyLogin = async () => {
     if (!hulyEmail || !hulyPassword) {
       setError('Silakan isi Email dan Password Huly Anda.');
@@ -217,14 +442,10 @@ const App: React.FC = () => {
     try {
       const res = await loginHuly(hulyServerUrl, hulyEmail, hulyPassword);
       setHulyToken(res.token);
-      if (res.workspaceId) {
-        setHulyWorkspaceId(res.workspaceId);
-      }
-      if (res.projectId && !hulyProjectId) {
-        setHulyProjectId(res.projectId);
-      }
+      if (res.workspaceId) setHulyWorkspaceId(res.workspaceId);
+      if (res.projectId && !hulyProjectId) setHulyProjectId(res.projectId);
       const { origin } = parseHulyUrl(hulyServerUrl);
-      setSuccessMessage(`Berhasil login ke Huly (${origin})! Token otentikasi & Workspace telah terdeteksi.`);
+      setSuccessMessage(`Berhasil login ke Huly (${origin}). Token & Workspace terdeteksi.`);
     } catch (err: any) {
       setError(err.message || 'Gagal login ke Huly.');
     } finally {
@@ -232,14 +453,12 @@ const App: React.FC = () => {
     }
   };
 
-  // Sync to Huly (Direct @hcengineering/api-client or standard REST/Webhook)
   const handleCreateInHuly = async () => {
     if (testCases.length === 0) {
       setError('Belum ada test case yang dibuat. Silakan generate test case terlebih dahulu.');
       return;
     }
 
-    // Direct Huly API Client Connection Mode
     if (hulyAuthMode === 'credentials' || (hulyEmail && hulyPassword)) {
       if (!hulyEmail || !hulyPassword) {
         setError('Silakan lengkapi Email dan Password Huly.');
@@ -250,7 +469,7 @@ const App: React.FC = () => {
         return;
       }
       if (!hulyProjectId) {
-        setError('Silakan isi Space ID / Project ID Huly (contoh: 6a6991253946584506fac9d2).');
+        setError('Silakan isi Space ID / Project ID Huly.');
         return;
       }
 
@@ -275,7 +494,7 @@ const App: React.FC = () => {
           testCases: formattedTestCases,
         });
 
-        setSuccessMessage(`🎉 ${res.message}`);
+        setSuccessMessage(res.message);
       } catch (err: any) {
         setError(err.message || 'Gagal mengimpor langsung ke Huly.');
       } finally {
@@ -284,7 +503,6 @@ const App: React.FC = () => {
       return;
     }
 
-    // Fallback Rest API Mode
     if (!hulyWorkspaceId && !hulyEndpointUrl) {
       setError('Missing Huly Workspace ID or Endpoint URL.');
       return;
@@ -313,7 +531,7 @@ const App: React.FC = () => {
       );
       setSyncResults(results);
       const destinationName = hulyTargetModule === 'test-management' ? 'Huly Test Management' : 'Huly Tracker';
-      setSuccessMessage(`Finished creating ${testCases.length} tasks in ${destinationName}!`);
+      setSuccessMessage(`Finished creating ${testCases.length} tasks in ${destinationName}.`);
     } catch (err: any) {
       setError(err.message || 'Error creating tasks in Huly');
     } finally {
@@ -321,7 +539,6 @@ const App: React.FC = () => {
     }
   };
 
-  // Copy Markdown for Huly
   const handleCopyHulyMarkdown = async () => {
     if (testCases.length === 0) return;
     const md = formatTestCasesForHulyMarkdown(testCases, {
@@ -332,14 +549,13 @@ const App: React.FC = () => {
     });
     try {
       await navigator.clipboard.writeText(md);
-      setSuccessMessage('Huly-formatted Markdown copied to clipboard! Ready to paste into Huly.');
+      setSuccessMessage('Huly-formatted Markdown copied to clipboard.');
       setTimeout(() => setSuccessMessage(null), 4000);
     } catch {
       setError('Failed to copy Markdown.');
     }
   };
 
-  // Download Node.js Importer Script
   const handleDownloadHulyScript = () => {
     if (testCases.length === 0) return;
     const script = generateHulyNodeScript(testCases, {
@@ -358,11 +574,10 @@ const App: React.FC = () => {
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
-    setSuccessMessage('Berhasil mengunduh "import-huly.js"! Jalankan "node import-huly.js" di terminal.');
+    setSuccessMessage('Downloaded import-huly.js. Run "node import-huly.js" in your terminal.');
     setTimeout(() => setSuccessMessage(null), 5000);
   };
 
-  // Copy Node.js Importer Script
   const handleCopyHulyScript = async () => {
     if (testCases.length === 0) return;
     const script = generateHulyNodeScript(testCases, {
@@ -374,14 +589,13 @@ const App: React.FC = () => {
     });
     try {
       await navigator.clipboard.writeText(script);
-      setSuccessMessage('Node.js Importer Script tersalin ke clipboard! Siap ditempel & dijalankan.');
+      setSuccessMessage('Node.js importer script copied to clipboard.');
       setTimeout(() => setSuccessMessage(null), 4000);
     } catch {
-      setError('Gagal menyalin script.');
+      setError('Failed to copy script.');
     }
   };
 
-  // Download CSV
   const handleDownloadCsv = () => {
     if (testCases.length === 0) return;
     const csvContent = generateTestCasesCsv(testCases);
@@ -394,140 +608,514 @@ const App: React.FC = () => {
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
-    setSuccessMessage('Berhasil mengunduh "testcases.csv"!');
+    setSuccessMessage('Downloaded testcases.csv.');
     setTimeout(() => setSuccessMessage(null), 4000);
   };
 
+  const loadSampleSpec = () => {
+    setPrompt(SAMPLE_PROMPT);
+    if (!platform) setPlatform('Web');
+    if (!packageName) setPackageName('Auth');
+    if (!featureMenu) setFeatureMenu('Sign In');
+    promptRef.current?.focus();
+  };
+
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 p-4 sm:p-6 lg:p-8 font-sans antialiased">
-      <div className="max-w-7xl mx-auto space-y-6">
-        {/* Header */}
-        <header className="bg-slate-900/90 border border-slate-800 rounded-2xl p-6 shadow-2xl backdrop-blur relative overflow-hidden">
-          <div className="absolute -right-12 -top-12 w-64 h-64 bg-indigo-600/10 rounded-full blur-3xl pointer-events-none" />
-          <div className="absolute -left-12 -bottom-12 w-64 h-64 bg-emerald-600/10 rounded-full blur-3xl pointer-events-none" />
+    <div className="min-h-screen bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 transition-colors duration-200">
+      {/* Top Bar Contract: 3 zones separated by gap-8 */}
+      <header className="sticky top-0 z-30 bg-white/95 dark:bg-zinc-950/95 backdrop-blur border-b border-zinc-200 dark:border-zinc-800">
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-8 h-16 flex items-center justify-between gap-8">
+          {/* Zone 1: Single wordmark */}
+          <a
+            href="#engine"
+            className="text-lg font-bold tracking-tight text-zinc-950 dark:text-white whitespace-nowrap shrink-0"
+          >
+            QA Assistant Studio
+          </a>
 
-          <div className="flex flex-col md:flex-row items-center justify-between gap-4 relative z-10">
-            <div className="space-y-1.5 text-center md:text-left">
-              <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-indigo-500/10 border border-indigo-500/20 rounded-full text-indigo-300 text-xs font-semibold">
-                <Sparkles className="w-3.5 h-3.5 text-indigo-400" /> AI QA Test Case Generator & Direct Huly Sync
-              </div>
-              <h1 className="text-2xl sm:text-3xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-indigo-300 via-emerald-300 to-sky-300">
-                QA Assistant Studio
-              </h1>
-              <p className="text-slate-400 text-xs sm:text-sm max-w-xl">
-                Generate Gherkin test cases with Gemini AI and publish directly to <strong className="text-indigo-300 font-semibold">Huly Test Management</strong> or <strong className="text-emerald-300 font-semibold">ClickUp</strong>.
-              </p>
+          {/* Zone 2: Clean single-line navigation links */}
+          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-zinc-600 dark:text-zinc-400">
+            <a
+              href="#engine"
+              className="hover:text-zinc-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
+            >
+              Engine &amp; Prompt
+            </a>
+            <a
+              href="#integration"
+              className="hover:text-zinc-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
+            >
+              Target Sync
+            </a>
+            <a
+              href="#suite"
+              className="hover:text-zinc-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
+            >
+              Test Suite
+            </a>
+          </nav>
+
+          {/* Zone 3: 1 primary action */}
+          <div className="shrink-0">
+            <Button
+              type="button"
+              onClick={() => handleGenerate()}
+              disabled={isLoading}
+              className="!py-2 !px-4 text-xs"
+            >
+              {isLoading ? (
+                <>
+                  <Loader /> Generating...
+                </>
+              ) : (
+                'Generate Cases'
+              )}
+            </Button>
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-[1440px] mx-auto px-4 sm:px-8 py-6 space-y-6">
+        {/* Workspace Toolbar */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-zinc-200 dark:border-zinc-800">
+          <div className="space-y-1">
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-zinc-950 dark:text-white">
+              Gherkin Test Case Workbench
+            </h1>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+              <span>{activeProviderLabel}</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono">{activeModelName}</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">{testCases.length} generated cases</span>
             </div>
+          </div>
 
-            <div className="flex items-center gap-2 bg-slate-950/80 p-1.5 rounded-xl border border-slate-800">
+          <div className="flex items-center gap-3 shrink-0">
+            {/* Target Integration Switch */}
+            <div className="flex items-center gap-1 p-1 bg-zinc-200/70 dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-800">
               <button
                 type="button"
                 onClick={() => setIntegrationTarget('huly')}
-                className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all ${
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   integrationTarget === 'huly'
-                    ? 'bg-gradient-to-r from-indigo-600 to-indigo-700 text-white shadow-lg shadow-indigo-600/25 ring-1 ring-indigo-400/30'
-                    : 'text-slate-400 hover:text-slate-200'
+                    ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-white shadow-xs'
+                    : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-200'
                 }`}
               >
-                <Zap className="w-3.5 h-3.5" /> HULY Integration
+                Huly Sync
               </button>
               <button
                 type="button"
                 onClick={() => setIntegrationTarget('clickup')}
-                className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all ${
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   integrationTarget === 'clickup'
-                    ? 'bg-gradient-to-r from-emerald-600 to-emerald-700 text-white shadow-lg shadow-emerald-600/25 ring-1 ring-emerald-400/30'
-                    : 'text-slate-400 hover:text-slate-200'
+                    ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-white shadow-xs'
+                    : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-200'
                 }`}
               >
-                <FolderKanban className="w-3.5 h-3.5" /> ClickUp
+                ClickUp
               </button>
             </div>
-          </div>
-        </header>
 
-        {/* Global Notifications */}
+            {/* Theme Switch */}
+            <button
+              type="button"
+              onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} theme`}
+            >
+              {theme === 'light' ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
+              <span>{theme === 'light' ? 'Dark' : 'Light'}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Notifications */}
         {error && (
-          <div className="p-4 bg-red-950/50 border border-red-500/30 text-red-200 rounded-xl text-xs sm:text-sm flex items-start gap-3 shadow-lg">
-            <Info className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
+          <div className="p-3.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-red-800 dark:text-red-200 rounded-xl text-xs sm:text-sm flex items-start gap-3">
+            <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
             <div className="flex-1 font-medium">{error}</div>
-            <button onClick={() => setError(null)} className="text-red-400 hover:text-red-200 font-bold">&times;</button>
+            <button
+              type="button"
+              onClick={() => setError(null)}
+              className="text-red-500 hover:text-red-800 dark:hover:text-red-200 p-0.5 cursor-pointer"
+              aria-label="Dismiss error"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
         )}
 
         {successMessage && (
-          <div className="p-4 bg-emerald-950/50 border border-emerald-500/30 text-emerald-200 rounded-xl text-xs sm:text-sm flex items-start gap-3 shadow-lg">
-            <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+          <div className="p-3.5 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200 rounded-xl text-xs sm:text-sm flex items-start gap-3">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
             <div className="flex-1 font-medium">{successMessage}</div>
-            <button onClick={() => setSuccessMessage(null)} className="text-emerald-400 hover:text-emerald-200 font-bold">&times;</button>
+            <button
+              type="button"
+              onClick={() => setSuccessMessage(null)}
+              className="text-emerald-600 hover:text-emerald-900 dark:hover:text-emerald-200 p-0.5 cursor-pointer"
+              aria-label="Dismiss message"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
         )}
 
-        {/* Main Grid Layout */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          {/* Section 1: AI Generation (4 columns) */}
-          <section className="lg:col-span-4 bg-slate-900/80 p-5 sm:p-6 rounded-2xl border border-slate-800 space-y-5 shadow-xl flex flex-col justify-between">
-            <div className="space-y-4">
-              <div className="border-b border-slate-800 pb-3 flex items-center justify-between">
-                <h2 className="text-base sm:text-lg font-bold text-indigo-400 flex items-center gap-2">
-                  <span className="bg-indigo-500/20 text-indigo-400 w-7 h-7 rounded-lg flex items-center justify-center text-xs font-black border border-indigo-500/30">1</span>
-                  AI Prompt & Specs
+        {/* Main 12-Column Workbench */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Section 1: AI Engine & Prompt (5 cols) */}
+          <section
+            id="engine"
+            className="lg:col-span-5 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl divide-y divide-zinc-100 dark:divide-zinc-800"
+          >
+            {/* Header */}
+            <div className="p-5 flex items-center justify-between gap-4">
+              <div>
+                <h2 className="text-base font-semibold text-zinc-950 dark:text-white">
+                  01. AI Engine &amp; Prompt
                 </h2>
-                <Sparkles className="w-4 h-4 text-indigo-400 opacity-80" />
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                  Configure model credentials and feature specifications
+                </p>
+              </div>
+              <span className="text-xs font-mono text-zinc-500 dark:text-zinc-400 shrink-0">
+                {activeProviderLabel}
+              </span>
+            </div>
+
+            {/* Provider Segmented Tabs & Credentials */}
+            <div className="p-5 space-y-4">
+              <div className="grid grid-cols-3 gap-1 p-1 bg-zinc-100 dark:bg-zinc-950 rounded-lg border border-zinc-200 dark:border-zinc-800">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAiProvider('gemini');
+                    setValidationResult(null);
+                  }}
+                  className={`py-2 px-2 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    aiProvider === 'gemini'
+                      ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-white shadow-xs'
+                      : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  Gemini
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAiProvider('deepseek');
+                    setValidationResult(null);
+                  }}
+                  className={`py-2 px-2 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    aiProvider === 'deepseek'
+                      ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-white shadow-xs'
+                      : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  DeepSeek
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAiProvider('claude');
+                    setValidationResult(null);
+                  }}
+                  className={`py-2 px-2 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    aiProvider === 'claude'
+                      ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-white shadow-xs'
+                      : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  Claude
+                </button>
+              </div>
+
+              {/* Provider Specific Fields */}
+              {aiProvider === 'gemini' && (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5">
+                      <Key className="w-3.5 h-3.5 text-zinc-400" /> Gemini API Key
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleValidateKey}
+                      disabled={isValidatingKey || !geminiApiKey}
+                      className="text-xs text-teal-700 dark:text-teal-400 hover:underline font-medium inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${isValidatingKey ? 'animate-spin' : ''}`} />
+                      {isValidatingKey ? 'Testing...' : 'Test Key'}
+                    </button>
+                  </div>
+                  <Input
+                    type="password"
+                    value={geminiApiKey}
+                    onChange={e => {
+                      setGeminiApiKey(e.target.value);
+                      setValidationResult(null);
+                    }}
+                    placeholder="AIzaSy..."
+                  />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                        Model
+                      </label>
+                      <Select value={geminiModel} onChange={e => setGeminiModel(e.target.value)}>
+                        <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
+                        <option value="gemini-2.5-pro">Gemini 2.5 Pro</option>
+                        <option value="gemini-3-flash-preview">Gemini 3 Flash Preview</option>
+                      </Select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                        Capabilities
+                      </label>
+                      <div className="text-xs text-zinc-600 dark:text-zinc-400 bg-zinc-50 dark:bg-zinc-950 px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800">
+                        Native image vision
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {aiProvider === 'deepseek' && (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5">
+                      <Key className="w-3.5 h-3.5 text-zinc-400" /> DeepSeek API Key
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleValidateKey}
+                      disabled={isValidatingKey || !deepseekApiKey}
+                      className="text-xs text-teal-700 dark:text-teal-400 hover:underline font-medium inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${isValidatingKey ? 'animate-spin' : ''}`} />
+                      {isValidatingKey ? 'Testing...' : 'Test Key'}
+                    </button>
+                  </div>
+                  <Input
+                    type="password"
+                    value={deepseekApiKey}
+                    onChange={e => {
+                      setDeepseekApiKey(e.target.value);
+                      setValidationResult(null);
+                    }}
+                    placeholder="sk-..."
+                  />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                        Model
+                      </label>
+                      <Select value={deepseekModel} onChange={e => setDeepseekModel(e.target.value)}>
+                        <option value="deepseek-chat">DeepSeek-V3 (Chat)</option>
+                        <option value="deepseek-reasoner">DeepSeek-R1 (Reasoner)</option>
+                      </Select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                        Base URL
+                      </label>
+                      <Input
+                        value={deepseekBaseUrl}
+                        onChange={e => setDeepseekBaseUrl(e.target.value)}
+                        placeholder="https://api.deepseek.com"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {aiProvider === 'claude' && (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5">
+                      <Key className="w-3.5 h-3.5 text-zinc-400" /> Anthropic Claude API Key
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleValidateKey}
+                      disabled={isValidatingKey || !claudeApiKey}
+                      className="text-xs text-teal-700 dark:text-teal-400 hover:underline font-medium inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${isValidatingKey ? 'animate-spin' : ''}`} />
+                      {isValidatingKey ? 'Testing...' : 'Test Key'}
+                    </button>
+                  </div>
+                  <Input
+                    type="password"
+                    value={claudeApiKey}
+                    onChange={e => {
+                      setClaudeApiKey(e.target.value);
+                      setValidationResult(null);
+                    }}
+                    placeholder="sk-ant-api03-..."
+                  />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                        Claude Model
+                      </label>
+                      <Select value={claudeModel} onChange={e => setClaudeModel(e.target.value)}>
+                        <option value="claude-sonnet-4-20250514">Claude Sonnet 4</option>
+                        <option value="claude-opus-4-20250514">Claude Opus 4</option>
+                        <option value="claude-3-7-sonnet-20250219">Claude 3.7 Sonnet</option>
+                        <option value="claude-3-5-haiku-20241022">Claude 3.5 Haiku</option>
+                      </Select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                        Base URL
+                      </label>
+                      <Input
+                        value={claudeBaseUrl}
+                        onChange={e => setClaudeBaseUrl(e.target.value)}
+                        placeholder="https://api.anthropic.com"
+                      />
+                    </div>
+                  </div>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                    Supports native screenshot parsing via Claude Vision (JPEG, PNG, GIF, WebP).
+                  </p>
+                </div>
+              )}
+
+              {validationResult && (
+                <div
+                  className={`p-2.5 rounded-lg text-xs flex items-center gap-2 border ${
+                    validationResult.valid
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
+                      : 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800 text-red-800 dark:text-red-300'
+                  }`}
+                >
+                  {validationResult.valid ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  ) : (
+                    <AlertCircle className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" />
+                  )}
+                  <span className="truncate">{validationResult.message}</span>
+                </div>
+              )}
+            </div>
+
+            {/* Strategy & Requirements */}
+            <div className="p-5 space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
+                  QA Strategy Focus
+                </label>
+                <Select value={qaPersona} onChange={e => setQaPersona(e.target.value as QAPersona)}>
+                  <option value="comprehensive">Standard Senior QA (Balanced Coverage)</option>
+                  <option value="bdd-outline">BDD Scenario Outline Specialist</option>
+                  <option value="edge-cases-security">Edge Cases &amp; Security Resilience</option>
+                  <option value="api-backend">API &amp; Backend Integration</option>
+                  <option value="mobile-ui">Mobile &amp; Responsive UI/UX</option>
+                </Select>
+                <p className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400">
+                  {QA_PERSONA_DESCRIPTIONS[qaPersona]?.hint}
+                </p>
               </div>
 
               <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-1.5 flex items-center gap-1.5">
-                  <Key className="w-3.5 h-3.5 text-indigo-400" /> Gemini API Key
-                </label>
-                <Input
-                  type="password"
-                  value={geminiApiKey}
-                  onChange={e => setGeminiApiKey(e.target.value)}
-                  placeholder="Paste your Gemini API Key (AIzaSy...)"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-1.5 flex items-center gap-1.5">
-                  <FileText className="w-3.5 h-3.5 text-indigo-400" /> Feature Requirements
-                </label>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5">
+                    <FileText className="w-3.5 h-3.5 text-zinc-400" /> Feature Requirements
+                  </label>
+                  <button
+                    type="button"
+                    onClick={loadSampleSpec}
+                    className="text-xs text-teal-700 dark:text-teal-400 hover:underline font-medium cursor-pointer"
+                  >
+                    Load Sample
+                  </button>
+                </div>
                 <TextArea
+                  ref={promptRef}
                   value={prompt}
                   onChange={e => setPrompt(e.target.value)}
                   onPaste={handlePaste}
-                  placeholder="Describe your feature flow, user stories, or paste screenshot images directly here..."
-                  rows={6}
+                  placeholder="Describe your feature flow, user stories, acceptance criteria, or paste screenshots here..."
+                  rows={5}
                 />
               </div>
 
               <div>
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedAISettings(!showAdvancedAISettings)}
+                  className="text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-200 inline-flex items-center gap-1 transition-colors cursor-pointer"
+                >
+                  {showAdvancedAISettings ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                  {showAdvancedAISettings ? 'Hide Custom Instructions' : 'Add Custom Instructions'}
+                </button>
+                {showAdvancedAISettings && (
+                  <div className="mt-2.5">
+                    <TextArea
+                      value={customInstructions}
+                      onChange={e => setCustomInstructions(e.target.value)}
+                      placeholder="e.g. Gunakan Bahasa Indonesia untuk judul skenario, sertakan role Admin dan Staff..."
+                      rows={2}
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* Attachments */}
+              <div>
                 <div className="flex items-center justify-between mb-2">
-                  <label className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                    <Paperclip className="w-3.5 h-3.5 text-indigo-400" /> Attachments ({attachments.length})
+                  <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5">
+                    <Paperclip className="w-3.5 h-3.5 text-zinc-400" />
+                    <span>Screenshots</span>
+                    <span className="font-mono tabular-nums text-zinc-400">({attachments.length})</span>
                   </label>
                   {attachments.length > 0 && (
-                    <button onClick={() => setAttachments([])} className="text-xs text-red-400 hover:text-red-300 flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setAttachments([])}
+                      className="text-xs text-red-600 dark:text-red-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                    >
                       <Trash2 className="w-3 h-3" /> Clear
                     </button>
                   )}
                 </div>
 
-                <input type="file" ref={fileInputRef} onChange={handleFileChange} multiple className="hidden" accept="image/*" />
+                <input
+                  type="file"
+                  ref={fileInputRef}
+                  onChange={handleFileChange}
+                  multiple
+                  className="hidden"
+                  accept="image/*"
+                />
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="w-full py-2.5 px-4 bg-slate-800/80 hover:bg-slate-800 text-slate-300 rounded-lg text-xs font-semibold border border-dashed border-slate-700 transition-all flex items-center justify-center gap-2 hover:border-indigo-500/50"
+                  className="w-full py-2.5 px-4 bg-zinc-50 dark:bg-zinc-950 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-600 dark:text-zinc-300 rounded-lg text-xs font-medium border border-dashed border-zinc-300 dark:border-zinc-700 transition-colors cursor-pointer"
                 >
-                  + Add Screenshot Attachments
+                  Attach Screenshot Images
                 </button>
 
                 {attachments.length > 0 && (
-                  <div className="mt-3 space-y-1.5 max-h-36 overflow-y-auto custom-scrollbar">
+                  <div className="mt-2.5 space-y-1.5 max-h-32 overflow-y-auto custom-scrollbar">
                     {attachments.map((a, i) => (
-                      <div key={i} className="bg-slate-950/80 px-3 py-1.5 rounded-lg text-xs flex items-center justify-between border border-slate-800 group">
-                        <span className="truncate max-w-[200px] text-slate-300">{a.name}</span>
-                        <button onClick={() => removeAttachment(i)} className="text-slate-500 hover:text-red-400 font-bold p-1">&times;</button>
+                      <div
+                        key={i}
+                        className="bg-zinc-50 dark:bg-zinc-950 px-3 py-1.5 rounded-lg text-xs flex items-center justify-between border border-zinc-200 dark:border-zinc-800"
+                      >
+                        <span className="truncate max-w-[240px] text-zinc-700 dark:text-zinc-300 font-mono">
+                          {a.name}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => removeAttachment(i)}
+                          className="text-zinc-400 hover:text-red-600 dark:hover:text-red-400 p-1 cursor-pointer"
+                          aria-label={`Remove ${a.name}`}
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     ))}
                   </div>
@@ -535,65 +1123,85 @@ const App: React.FC = () => {
               </div>
             </div>
 
-            <div className="pt-2">
+            {/* Submit */}
+            <div className="p-5">
               <Button
-                onClick={handleGenerate}
-                disabled={isLoading || !geminiApiKey}
-                className="w-full py-3 bg-gradient-to-r from-indigo-600 to-emerald-600 hover:from-indigo-500 hover:to-emerald-500 text-white font-bold rounded-xl shadow-lg shadow-indigo-600/20 flex items-center justify-center gap-2 transition-all"
+                type="button"
+                onClick={() => handleGenerate()}
+                disabled={isLoading || !activeApiKey}
+                className="w-full py-2.5 text-sm"
               >
                 {isLoading ? (
                   <>
-                    <Loader /> Processing Gemini AI...
+                    <Loader /> Generating with {activeProviderLabel}...
                   </>
                 ) : (
-                  <>
-                    <Sparkles className="w-4 h-4" /> Generate Gherkin Test Cases
-                  </>
+                  `Generate Gherkin Test Cases (${activeProviderLabel})`
                 )}
               </Button>
             </div>
           </section>
 
-          {/* Section 2: Integration Configuration (8 columns) */}
-          <section className="lg:col-span-8 bg-slate-900/80 p-5 sm:p-6 rounded-2xl border border-slate-800 space-y-5 shadow-xl">
-            <div className="border-b border-slate-800 pb-3 flex items-center justify-between">
-              <h2 className="text-base sm:text-lg font-bold text-emerald-400 flex items-center gap-2">
-                <span className="bg-emerald-500/20 text-emerald-400 w-7 h-7 rounded-lg flex items-center justify-center text-xs font-black border border-emerald-500/30">2</span>
-                {integrationTarget === 'huly' ? 'Huly Workspace Setup & Actions' : 'ClickUp Configuration'}
-              </h2>
-              <span className="text-xs px-2.5 py-1 bg-emerald-500/10 text-emerald-300 border border-emerald-500/20 rounded-full font-semibold">
-                {integrationTarget === 'huly' ? 'Huly Direct Sync' : 'ClickUp Integration'}
+          {/* Section 2: Target Metadata & Sync (7 cols) */}
+          <section
+            id="integration"
+            className="lg:col-span-7 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl divide-y divide-zinc-100 dark:divide-zinc-800"
+          >
+            {/* Header */}
+            <div className="p-5 flex items-center justify-between gap-4">
+              <div>
+                <h2 className="text-base font-semibold text-zinc-950 dark:text-white">
+                  {integrationTarget === 'huly'
+                    ? '02. Huly Workspace & Sync'
+                    : '02. ClickUp Configuration'}
+                </h2>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                  Classification prefixes and direct workspace publishing
+                </p>
+              </div>
+              <span className="text-xs font-mono text-zinc-500 dark:text-zinc-400 shrink-0">
+                {integrationTarget === 'huly' ? 'Huly Direct Sync' : 'ClickUp REST Proxy'}
               </span>
             </div>
 
             {/* Common Metadata Fields */}
-            <div className="bg-slate-950/60 p-4 rounded-xl border border-slate-800 space-y-3">
-              <div className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5 border-b border-slate-800 pb-2">
-                <Tag className="w-3.5 h-3.5 text-indigo-400" /> Target Metadata & Classification
+            <div className="p-5 space-y-3">
+              <div className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                Target Metadata &amp; Classification
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-400 mb-1">Platform</label>
+                  <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                    Platform
+                  </label>
                   <Input value={platform} onChange={e => setPlatform(e.target.value)} placeholder="e.g. Web / Android" />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-400 mb-1">Package / Module</label>
+                  <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                    Package / Module
+                  </label>
                   <Input value={packageName} onChange={e => setPackageName(e.target.value)} placeholder="e.g. Auth / Asset" />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-400 mb-1">Feature Menu</label>
+                  <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                    Feature Menu
+                  </label>
                   <Input value={featureMenu} onChange={e => setFeatureMenu(e.target.value)} placeholder="e.g. Login Page" />
                 </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-400 mb-1">Sprint / Tag</label>
+                  <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                    Sprint / Tag
+                  </label>
                   <Input value={clickUpTag} onChange={e => setClickUpTag(e.target.value)} placeholder="e.g. Sprint-1" />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-400 mb-1">Task Type</label>
+                  <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                    Task Type
+                  </label>
                   <Select value={clickUpType} onChange={e => setClickUpType(e.target.value)}>
                     <option value="Test Case">Test Case</option>
                     <option value="Bug">Bug</option>
@@ -601,7 +1209,9 @@ const App: React.FC = () => {
                   </Select>
                 </div>
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-400 mb-1">Execution Mode</label>
+                  <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                    Execution Mode
+                  </label>
                   <Select value={executionType} onChange={e => setExecutionType(e.target.value)}>
                     <option value="Manual">Manual</option>
                     <option value="To Automate">To Automate</option>
@@ -610,14 +1220,13 @@ const App: React.FC = () => {
               </div>
             </div>
 
-            {/* Target-Specific Form Fields */}
+            {/* Target Specific Configuration */}
             {integrationTarget === 'huly' ? (
-              <div className="space-y-4">
-                {/* Huly Host URL & Sub-module */}
+              <div className="p-5 space-y-4">
                 <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
                   <div className="sm:col-span-7">
-                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-1 flex items-center gap-1.5">
-                      <Server className="w-3.5 h-3.5 text-indigo-400" /> Huly Server / Host URL
+                    <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1 flex items-center gap-1.5">
+                      <Server className="w-3.5 h-3.5 text-zinc-400" /> Huly Server URL
                     </label>
                     <Input
                       value={hulyServerUrl}
@@ -625,68 +1234,66 @@ const App: React.FC = () => {
                       placeholder="https://huly.app or https://huly.assetfindr.com"
                     />
                   </div>
-
                   <div className="sm:col-span-5">
-                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-1 flex items-center gap-1.5">
-                      <Layers className="w-3.5 h-3.5 text-indigo-400" /> Huly Target Module
+                    <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1 flex items-center gap-1.5">
+                      <Layers className="w-3.5 h-3.5 text-zinc-400" /> Target Module
                     </label>
                     <Select value={hulyTargetModule} onChange={e => setHulyTargetModule(e.target.value as any)}>
-                      <option value="test-management">🧪 Test Management Repository</option>
-                      <option value="issues">📋 Issues & Tasks Tracker</option>
+                      <option value="test-management">Test Management Repository</option>
+                      <option value="issues">Issues &amp; Tasks Tracker</option>
                     </Select>
                   </div>
                 </div>
 
-                {/* Huly Integration Method Box */}
-                <div className="p-4 bg-slate-950/80 rounded-xl border border-slate-800 space-y-3">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
-                    <span className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
-                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" /> Authentication & Sync Method
+                {/* Auth Mode */}
+                <div className="space-y-3 pt-1">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                      Authentication Method
                     </span>
-
-                    <div className="flex bg-slate-900 p-1 rounded-lg border border-slate-800 self-start sm:self-auto">
+                    <div className="flex bg-zinc-100 dark:bg-zinc-950 p-1 rounded-lg border border-zinc-200 dark:border-zinc-800 self-start sm:self-auto">
                       <button
                         type="button"
                         onClick={() => setHulyAuthMode('credentials')}
-                        className={`px-3 py-1 rounded-md text-xs font-bold transition-all ${
+                        className={`px-3 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                           hulyAuthMode === 'credentials'
-                            ? 'bg-indigo-600 text-white shadow ring-1 ring-indigo-400/30'
-                            : 'text-slate-400 hover:text-slate-200'
+                            ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-white shadow-xs'
+                            : 'text-zinc-600 dark:text-zinc-400'
                         }`}
                       >
-                        🚀 Direct API Client (@hcengineering)
+                        Email &amp; Password
                       </button>
                       <button
                         type="button"
                         onClick={() => setHulyAuthMode('token')}
-                        className={`px-3 py-1 rounded-md text-xs font-bold transition-all ${
+                        className={`px-3 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                           hulyAuthMode === 'token'
-                            ? 'bg-indigo-600 text-white shadow ring-1 ring-indigo-400/30'
-                            : 'text-slate-400 hover:text-slate-200'
+                            ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-white shadow-xs'
+                            : 'text-zinc-600 dark:text-zinc-400'
                         }`}
                       >
-                        🎫 REST Token
+                        API Token
                       </button>
                     </div>
                   </div>
 
                   {hulyAuthMode === 'credentials' ? (
-                    <div className="space-y-3 pt-1">
+                    <div className="space-y-3">
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
-                          <label className="block text-[11px] font-semibold text-slate-400 mb-1 flex items-center gap-1">
-                            <Mail className="w-3 h-3 text-indigo-400" /> Huly Account Email
+                          <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                            Huly Email
                           </label>
                           <Input
                             type="email"
                             value={hulyEmail}
                             onChange={e => setHulyEmail(e.target.value)}
-                            placeholder="e.g. rega@assetfindr.com"
+                            placeholder="qa@company.com"
                           />
                         </div>
                         <div>
-                          <label className="block text-[11px] font-semibold text-slate-400 mb-1 flex items-center gap-1">
-                            <Lock className="w-3 h-3 text-indigo-400" /> Huly Password
+                          <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                            Huly Password
                           </label>
                           <Input
                             type="password"
@@ -696,71 +1303,80 @@ const App: React.FC = () => {
                           />
                         </div>
                       </div>
-
-                      <div className="p-2.5 bg-emerald-950/30 border border-emerald-500/20 rounded-lg text-[11px] text-emerald-300 leading-relaxed flex items-start gap-2">
-                        <Zap className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                        <div>
-                          <strong>Direct Sync Active:</strong> Multi-tenant WebSocket client connection enabled via <code className="font-mono text-emerald-200 bg-emerald-950 px-1 py-0.5 rounded">@hcengineering/api-client</code>. Creates Gherkin Test Cases directly inside your Huly Test Suite.
-                        </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+                        <span>
+                          Direct client via <code className="font-mono text-zinc-700 dark:text-zinc-300">@hcengineering/api-client</code>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleHulyLogin}
+                          disabled={isHulyLoggingIn || !hulyEmail || !hulyPassword}
+                          className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline disabled:opacity-40 cursor-pointer"
+                        >
+                          {isHulyLoggingIn ? 'Detecting Workspace...' : 'Detect Workspace & Token'}
+                        </button>
                       </div>
                     </div>
                   ) : (
-                    <div className="space-y-2 pt-1">
-                      <label className="block text-[11px] font-semibold text-slate-400">Personal Access Token</label>
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                        Personal Access Token
+                      </label>
                       <Input
                         type="password"
                         value={hulyToken}
                         onChange={e => setHulyToken(e.target.value)}
-                        placeholder="Paste Huly Personal API Token / Key"
+                        placeholder="Paste Huly Personal API Token"
                       />
                     </div>
                   )}
                 </div>
 
-                {/* Workspace ID & Space / Project IDs */}
+                {/* Workspace / Space / Suite */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
-                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-1">Workspace ID</label>
+                    <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                      Workspace ID
+                    </label>
                     <Input
                       value={hulyWorkspaceId}
                       onChange={e => setHulyWorkspaceId(e.target.value)}
                       placeholder="e.g. qa"
                     />
                   </div>
-
                   <div>
-                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-1">Space ID / Project ID</label>
+                    <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                      Space / Project ID
+                    </label>
                     <Input
                       value={hulyProjectId}
                       onChange={e => setHulyProjectId(e.target.value)}
-                      placeholder="e.g. 6a6991253946584506fac9d2"
+                      placeholder="6a699125394658..."
                     />
                   </div>
-
                   <div>
-                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-1">Test Suite ID (Optional)</label>
+                    <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                      Test Suite ID (Optional)
+                    </label>
                     <Input
                       value={hulySuiteId}
                       onChange={e => setHulySuiteId(e.target.value)}
-                      placeholder="e.g. 6a6995803946584506facc14"
+                      placeholder="6a699580394658..."
                     />
                   </div>
                 </div>
 
-                {/* Advanced Options Collapsible */}
-                <div className="pt-1">
+                <div>
                   <button
                     type="button"
                     onClick={() => setShowAdvancedHulyOptions(!showAdvancedHulyOptions)}
-                    className="text-xs font-semibold text-slate-400 hover:text-slate-200 flex items-center gap-1 transition-colors"
+                    className="text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-200 inline-flex items-center gap-1 transition-colors cursor-pointer"
                   >
                     {showAdvancedHulyOptions ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                    {showAdvancedHulyOptions ? 'Hide Advanced Options' : 'Show Custom Endpoint / Webhook Options'}
+                    {showAdvancedHulyOptions ? 'Hide Custom Endpoint' : 'Custom Webhook / REST Endpoint'}
                   </button>
-
                   {showAdvancedHulyOptions && (
-                    <div className="mt-2.5 p-3 bg-slate-950/60 rounded-xl border border-slate-800 space-y-1.5">
-                      <label className="block text-xs font-bold uppercase tracking-wider text-slate-400">Custom Webhook / REST Endpoint</label>
+                    <div className="mt-2.5">
                       <Input
                         value={hulyEndpointUrl}
                         onChange={e => setHulyEndpointUrl(e.target.value)}
@@ -770,14 +1386,14 @@ const App: React.FC = () => {
                   )}
                 </div>
 
-                {/* Export & Sync Actions Panel */}
-                <div className="pt-2 border-t border-slate-800 space-y-3">
+                {/* Actions */}
+                <div className="pt-3 border-t border-zinc-100 dark:border-zinc-800 space-y-3">
                   <div className="flex flex-col sm:flex-row gap-3 items-stretch">
-                    <button
+                    <Button
                       type="button"
                       onClick={handleCreateInHuly}
                       disabled={isSyncing || testCases.length === 0}
-                      className="flex-1 py-3 px-5 bg-gradient-to-r from-indigo-600 via-indigo-600 to-emerald-600 hover:from-indigo-500 hover:to-emerald-500 text-white font-bold rounded-xl shadow-lg shadow-indigo-600/20 disabled:opacity-50 disabled:cursor-not-allowed transition-all flex items-center justify-center gap-2 text-sm"
+                      className="flex-1 text-sm"
                     >
                       {isSyncing ? (
                         <>
@@ -787,11 +1403,11 @@ const App: React.FC = () => {
                         <>
                           <Send className="w-4 h-4" />
                           {testCases.length === 0
-                            ? 'Sync to Huly Test Management'
-                            : `Upload ${testCases.length} Test Cases to ${hulyTargetModule === 'test-management' ? 'Huly Test Suite 🧪' : 'Huly Tracker 📋'}`}
+                            ? 'Sync to Huly'
+                            : `Upload ${testCases.length} Cases to ${hulyTargetModule === 'test-management' ? 'Test Suite' : 'Tracker'}`}
                         </>
                       )}
-                    </button>
+                    </Button>
 
                     <a
                       href={
@@ -807,83 +1423,81 @@ const App: React.FC = () => {
                       }
                       target="_blank"
                       rel="noreferrer"
-                      className="py-3 px-4 bg-slate-800/80 hover:bg-slate-800 text-indigo-300 rounded-xl text-xs font-bold border border-slate-700 transition-colors flex items-center justify-center gap-2 shrink-0"
+                      className="py-2.5 px-4 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 rounded-lg text-xs font-semibold border border-zinc-200 dark:border-zinc-700 transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
-                      Open Huly Page ↗
+                      Open Huly
                     </a>
                   </div>
 
-                  {/* Secondary Tools Grid */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                     <button
                       type="button"
                       onClick={handleDownloadHulyScript}
                       disabled={testCases.length === 0}
-                      className="py-2.5 px-3 bg-emerald-950/60 hover:bg-emerald-900/80 text-emerald-300 rounded-lg text-xs font-bold border border-emerald-500/30 transition-all flex items-center justify-center gap-1.5 disabled:opacity-50"
-                      title="Download import-huly.js Node.js script"
+                      className="py-2 px-3 bg-zinc-50 dark:bg-zinc-950 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 rounded-lg text-xs font-medium border border-zinc-200 dark:border-zinc-800 transition-colors inline-flex items-center justify-center gap-1.5 disabled:opacity-40 whitespace-nowrap cursor-pointer"
                     >
-                      <Zap className="w-3.5 h-3.5 text-emerald-400" />
                       import-huly.js
                     </button>
-
                     <button
                       type="button"
                       onClick={handleCopyHulyScript}
                       disabled={testCases.length === 0}
-                      className="py-2.5 px-3 bg-slate-800/80 hover:bg-slate-800 text-indigo-300 rounded-lg text-xs font-semibold border border-slate-700 transition-all flex items-center justify-center gap-1.5 disabled:opacity-50"
+                      className="py-2 px-3 bg-zinc-50 dark:bg-zinc-950 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 rounded-lg text-xs font-medium border border-zinc-200 dark:border-zinc-800 transition-colors inline-flex items-center justify-center gap-1.5 disabled:opacity-40 whitespace-nowrap cursor-pointer"
                     >
-                      <Copy className="w-3.5 h-3.5" />
-                      Copy Script
+                      <Copy className="w-3.5 h-3.5" /> Copy Script
                     </button>
-
                     <button
                       type="button"
                       onClick={handleDownloadCsv}
                       disabled={testCases.length === 0}
-                      className="py-2.5 px-3 bg-slate-800/80 hover:bg-slate-800 text-slate-300 rounded-lg text-xs font-semibold border border-slate-700 transition-all flex items-center justify-center gap-1.5 disabled:opacity-50"
+                      className="py-2 px-3 bg-zinc-50 dark:bg-zinc-950 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 rounded-lg text-xs font-medium border border-zinc-200 dark:border-zinc-800 transition-colors inline-flex items-center justify-center gap-1.5 disabled:opacity-40 whitespace-nowrap cursor-pointer"
                     >
-                      <FileSpreadsheet className="w-3.5 h-3.5" />
-                      Download CSV
+                      <FileSpreadsheet className="w-3.5 h-3.5" /> Download CSV
                     </button>
-
                     <button
                       type="button"
                       onClick={handleCopyHulyMarkdown}
                       disabled={testCases.length === 0}
-                      className="py-2.5 px-3 bg-slate-800/80 hover:bg-slate-800 text-slate-300 rounded-lg text-xs font-semibold border border-slate-700 transition-all flex items-center justify-center gap-1.5 disabled:opacity-50"
+                      className="py-2 px-3 bg-zinc-50 dark:bg-zinc-950 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 rounded-lg text-xs font-medium border border-zinc-200 dark:border-zinc-800 transition-colors inline-flex items-center justify-center gap-1.5 disabled:opacity-40 whitespace-nowrap cursor-pointer"
                     >
-                      <Copy className="w-3.5 h-3.5" />
-                      Copy Markdown
+                      <Copy className="w-3.5 h-3.5" /> Copy Markdown
                     </button>
                   </div>
                 </div>
               </div>
             ) : (
-              <div className="space-y-4">
+              <div className="p-5 space-y-4">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-1">ClickUp API Token</label>
+                    <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                      ClickUp API Token
+                    </label>
                     <Input type="password" value={clickUpToken} onChange={e => setClickUpToken(e.target.value)} placeholder="pk_..." />
                   </div>
                   <div>
-                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-1">List ID</label>
+                    <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                      List ID
+                    </label>
                     <Input value={clickUpListId} onChange={e => setClickUpListId(e.target.value)} placeholder="e.g. 901200123" />
                   </div>
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-1">Apps Script Proxy URL</label>
+                  <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                    Apps Script Proxy URL
+                  </label>
                   <Input value={appsScriptUrl} onChange={e => setAppsScriptUrl(e.target.value)} placeholder="https://script.google.com/..." />
                 </div>
 
                 <div className="pt-2">
                   <Button
+                    type="button"
                     onClick={handleCreateInClickUp}
                     disabled={isSyncing || testCases.length === 0}
-                    className="w-full py-3 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl shadow-lg shadow-emerald-600/20 transition-all flex items-center justify-center gap-2"
+                    className="w-full py-2.5 text-sm"
                   >
-                    {isSyncing ? <Loader /> : <Send className="w-4 h-4" />}
+                    {isSyncing ? <Loader /> : <FolderKanban className="w-4 h-4" />}
                     {isSyncing ? 'Syncing to ClickUp...' : `Sync ${testCases.length} Tasks to ClickUp`}
                   </Button>
                 </div>
@@ -891,79 +1505,149 @@ const App: React.FC = () => {
             )}
           </section>
 
-          {/* Section 3: Review Results & Table View */}
-          <section className="lg:col-span-12 bg-slate-900/80 p-5 sm:p-6 rounded-2xl border border-slate-800 shadow-xl space-y-4">
-            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 border-b border-slate-800 pb-3">
-              <div className="flex items-center gap-2">
-                <span className="bg-indigo-500/20 text-indigo-400 w-7 h-7 rounded-lg flex items-center justify-center text-xs font-black border border-indigo-500/30">3</span>
-                <h2 className="text-base sm:text-lg font-bold text-indigo-300">
-                  {viewMode === 'table' ? 'Excel Table Review & Editor' : 'Generated Test Cases Cards'}
+          {/* Section 3: Generated Test Suite (12 cols) */}
+          <section
+            id="suite"
+            className="lg:col-span-12 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl p-5 sm:p-6 space-y-5"
+          >
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-zinc-200 dark:border-zinc-800 pb-4">
+              <div>
+                <h2 className="text-base font-semibold text-zinc-950 dark:text-white">
+                  {viewMode === 'table' ? '03. Table Review & Spreadsheet Editor' : '03. Generated Test Cases'}
                 </h2>
-                {testCases.length > 0 && (
-                  <span className="px-2.5 py-0.5 bg-indigo-500/10 text-indigo-400 border border-indigo-500/20 rounded-full text-xs font-semibold">
-                    {testCases.length} Test Cases
-                  </span>
-                )}
+                <div className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 flex items-center gap-2 font-mono tabular-nums">
+                  <span>{filteredIndexedCases.length} shown</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{testCases.length} total</span>
+                </div>
               </div>
 
-              <div className="flex items-center gap-2">
-                <div className="flex bg-slate-950 p-1 rounded-lg border border-slate-800">
+              <div className="flex flex-wrap items-center gap-3">
+                {/* Search */}
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={e => setSearchQuery(e.target.value)}
+                    placeholder="Filter cases..."
+                    className="pl-8 pr-3 py-1.5 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 outline-none focus:border-teal-600 w-44 sm:w-52"
+                  />
+                </div>
+
+                {/* Priority Filter */}
+                <div className="flex items-center gap-1 p-1 bg-zinc-100 dark:bg-zinc-950 rounded-lg border border-zinc-200 dark:border-zinc-800">
+                  {(['ALL', 'Urgent', 'High', 'Medium', 'Low'] as const).map(level => (
+                    <button
+                      key={level}
+                      type="button"
+                      onClick={() => setPriorityFilter(level)}
+                      className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        priorityFilter === level
+                          ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-white shadow-xs'
+                          : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-200'
+                      }`}
+                    >
+                      {level === 'ALL' ? 'All' : level}
+                    </button>
+                  ))}
+                </div>
+
+                {/* View Mode */}
+                <div className="flex items-center gap-1 p-1 bg-zinc-100 dark:bg-zinc-950 rounded-lg border border-zinc-200 dark:border-zinc-800">
                   <button
+                    type="button"
                     onClick={() => setViewMode('card')}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold transition-all ${
+                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       viewMode === 'card'
-                        ? 'bg-indigo-600 text-white shadow'
-                        : 'text-slate-400 hover:text-slate-200'
+                        ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-white shadow-xs'
+                        : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-200'
                     }`}
                   >
-                    <LayoutGrid className="w-3.5 h-3.5" /> CARDS
+                    <LayoutGrid className="w-3.5 h-3.5" /> Cards
                   </button>
                   <button
+                    type="button"
                     onClick={() => setViewMode('table')}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold transition-all ${
+                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       viewMode === 'table'
-                        ? 'bg-indigo-600 text-white shadow'
-                        : 'text-slate-400 hover:text-slate-200'
+                        ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-white shadow-xs'
+                        : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-200'
                     }`}
                   >
-                    <Table className="w-3.5 h-3.5" /> EXCEL TABLE
+                    <Table className="w-3.5 h-3.5" /> Table
                   </button>
                 </div>
               </div>
             </div>
 
-            <div className="min-h-[250px]">
-              {testCases.length === 0 && !isLoading ? (
-                <div className="flex flex-col items-center justify-center p-12 text-center text-slate-500 space-y-3 bg-slate-950/40 rounded-xl border border-dashed border-slate-800">
-                  <Sparkles className="w-10 h-10 text-slate-600" />
-                  <div className="text-sm font-medium">Belum ada test case. Silakan masukkan Gemini API Key & Prompt lalu klik "Generate Gherkin Test Cases".</div>
-                </div>
-              ) : viewMode === 'card' ? (
+            <div className="min-h-[240px]">
+              {isLoading ? (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {testCases.map((tc, idx) => (
-                    <TestCaseCard
-                      key={idx}
-                      index={idx}
-                      testCase={tc}
-                      result={syncResults[idx]}
-                      onUpdate={(i, updated) => {
-                        const newCases = [...testCases];
-                        newCases[i] = updated;
-                        setTestCases(newCases);
-                      }}
-                    />
+                  {[1, 2, 3, 4].map(n => (
+                    <div
+                      key={n}
+                      className="p-5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/60 space-y-3 animate-pulse"
+                    >
+                      <div className="h-4 bg-zinc-200 dark:bg-zinc-800 rounded w-2/3" />
+                      <div className="h-32 bg-zinc-200/70 dark:bg-zinc-800/70 rounded" />
+                      <div className="h-3 bg-zinc-200 dark:bg-zinc-800 rounded w-1/4" />
+                    </div>
                   ))}
                 </div>
+              ) : testCases.length === 0 ? (
+                <div className="flex flex-col items-center justify-center p-12 text-center space-y-3 bg-zinc-50 dark:bg-zinc-950/60 rounded-xl border border-dashed border-zinc-300 dark:border-zinc-800">
+                  <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
+                    No test cases generated yet.
+                  </p>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400 max-w-md">
+                    Choose Gemini, DeepSeek, or Claude, enter your API key and feature requirements, then click Generate Cases.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={loadSampleSpec}
+                    className="mt-1 px-4 py-2 bg-white dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-800 dark:text-zinc-200 border border-zinc-300 dark:border-zinc-700 rounded-lg text-xs font-semibold transition-colors cursor-pointer"
+                  >
+                    Load Sample Feature Spec
+                  </button>
+                </div>
+              ) : viewMode === 'card' ? (
+                filteredIndexedCases.length === 0 ? (
+                  <div className="p-10 text-center text-sm text-zinc-500 dark:text-zinc-400 border border-dashed border-zinc-200 dark:border-zinc-800 rounded-xl">
+                    No test cases match your current filter.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {filteredIndexedCases.map(({ tc, index }) => (
+                      <TestCaseCard
+                        key={index}
+                        index={index}
+                        testCase={tc}
+                        result={syncResults[index]}
+                        onUpdate={(i, updated) => {
+                          const newCases = [...testCases];
+                          newCases[i] = updated;
+                          setTestCases(newCases);
+                        }}
+                        onDelete={(i) => {
+                          setTestCases(prev => prev.filter((_, idx) => idx !== i));
+                        }}
+                      />
+                    ))}
+                  </div>
+                )
               ) : (
                 <ReviewTable
-                  testCases={testCases}
+                  testCases={filteredIndexedCases.map(item => item.tc)}
                   platform={platform}
                   packageName={packageName}
                   featureMenu={featureMenu}
                   clickUpTag={clickUpTag}
-                  onUpdate={(i, updated) => {
+                  onUpdate={(filteredIdx, updated) => {
+                    const originalIdx = filteredIndexedCases[filteredIdx]?.index;
+                    if (originalIdx === undefined) return;
                     const newCases = [...testCases];
-                    newCases[i] = updated;
+                    newCases[originalIdx] = updated;
                     setTestCases(newCases);
                   }}
                   onSetTestCases={(cases) => setTestCases(cases)}
@@ -973,15 +1657,17 @@ const App: React.FC = () => {
                       { title: 'New Test Case', description: 'Given ...\nWhen ...\nThen ...', priority: 'Medium' }
                     ]);
                   }}
-                  onDeleteTestCase={(index) => {
-                    setTestCases(prev => prev.filter((_, i) => i !== index));
+                  onDeleteTestCase={(filteredIdx) => {
+                    const originalIdx = filteredIndexedCases[filteredIdx]?.index;
+                    if (originalIdx === undefined) return;
+                    setTestCases(prev => prev.filter((_, i) => i !== originalIdx));
                   }}
                 />
               )}
             </div>
           </section>
         </div>
-      </div>
+      </main>
     </div>
   );
 };

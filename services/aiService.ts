@@ -1,4 +1,5 @@
 import { TestCase, AutomationCode, Attachment, AIConfig, QAPersona } from '../types';
+import { parseApiJsonResponse } from './httpUtils';
 
 export const QA_PERSONA_DESCRIPTIONS: Record<QAPersona, { title: string; hint: string; instruction: string }> = {
   'comprehensive': {
@@ -138,7 +139,7 @@ async function generateViaDeepSeek(
       })
     });
 
-    const resJson = await response.json();
+    const resJson = await parseApiJsonResponse(response, '/api/ai/deepseek');
     if (!response.ok || !resJson.success) {
       throw new Error(resJson.error || `DeepSeek API returned HTTP ${response.status}`);
     }
@@ -201,7 +202,7 @@ async function generateViaGemini(
     }),
   });
 
-  const resJson = await response.json();
+  const resJson = await parseApiJsonResponse(response, '/api/ai/gemini/generate');
   if (!response.ok || !resJson.success) {
     throw new Error(resJson.error || `Gemini API returned HTTP ${response.status}`);
   }
@@ -274,7 +275,7 @@ IMPORTANT: Return ONLY raw valid JSON without any introductory text, explanation
     })
   });
 
-  const resJson = await response.json();
+  const resJson = await parseApiJsonResponse(response, '/api/ai/claude');
   if (!response.ok || !resJson.success) {
     throw new Error(resJson.error || `Claude API returned HTTP ${response.status}`);
   }
@@ -396,7 +397,7 @@ export async function validateAIConnection(config: AIConfig): Promise<{ valid: b
       })
     });
 
-    const data = await response.json();
+    const data = await parseApiJsonResponse(response, '/api/ai/validate');
     if (!response.ok || !data.success) {
       return { valid: false, error: data.error || `HTTP ${response.status}` };
     }
@@ -453,7 +454,7 @@ Respond with a JSON object:
         responseFormat: { type: 'json_object' }
       })
     });
-    const data = await res.json();
+    const data = await parseApiJsonResponse(res, '/api/ai/deepseek');
     if (!res.ok || !data.success) throw new Error(data.error || 'Failed to generate automation code');
     const parsed = JSON.parse(data.data.choices[0].message.content);
     return {
@@ -476,7 +477,7 @@ Respond with a JSON object:
         maxTokens: 8192
       })
     });
-    const data = await res.json();
+    const data = await parseApiJsonResponse(res, '/api/ai/claude');
     if (!res.ok || !data.success) throw new Error(data.error || 'Failed to generate automation code');
     const rawText = (data.data?.content || []).filter((b: any) => b.type === 'text').map((b: any) => b.text).join('\n');
     const cleaned = rawText.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
@@ -496,7 +497,7 @@ Respond with a JSON object:
         prompt,
       }),
     });
-    const data = await res.json();
+    const data = await parseApiJsonResponse(res, '/api/ai/gemini/automation');
     if (!res.ok || !data.success) throw new Error(data.error || 'Failed to generate automation code');
     const parsed = JSON.parse(data.text || '{}');
     return {

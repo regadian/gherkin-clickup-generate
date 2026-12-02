@@ -1,4 +1,5 @@
 import { TestCase, AutomationCode, Attachment } from "../types";
+import { parseApiJsonResponse } from "./httpUtils";
 
 export async function generateTestCases(
   featureDescription: string,
@@ -67,7 +68,7 @@ Respond ONLY with a JSON object following the provided schema.`;
     }),
   });
 
-  const data = await response.json();
+  const data = await parseApiJsonResponse(response, '/api/ai/gemini/generate');
   if (!response.ok || !data.success) {
     throw new Error(data.error || `Gemini API request failed (HTTP ${response.status})`);
   }
@@ -127,7 +128,7 @@ Generate Playwright automation code matching these patterns.
     }),
   });
 
-  const data = await response.json();
+  const data = await parseApiJsonResponse(response, '/api/ai/gemini/automation');
   if (!response.ok || !data.success) {
     throw new Error(data.error || `Gemini API request failed (HTTP ${response.status})`);
   }

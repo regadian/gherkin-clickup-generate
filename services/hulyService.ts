@@ -1,4 +1,5 @@
 import { TestCase, SyncResult } from '../types';
+import { parseApiJsonResponse } from './httpUtils';
 
 export interface HulyConfig {
   token: string;
@@ -98,7 +99,7 @@ export async function fetchHulyProjects(params: {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
   });
-  const data = await response.json();
+  const data = await parseApiJsonResponse(response, '/api/huly/projects');
   if (!response.ok || !data.success) {
     throw new Error(data.error || `Gagal mengambil daftar project (Status ${response.status})`);
   }
@@ -129,7 +130,7 @@ export async function importDirectToHulyApi(params: {
       body: JSON.stringify(params),
     });
 
-    const data = await response.json();
+    const data = await parseApiJsonResponse<HulyImportResponse & { error?: string }>(response, '/api/huly/import');
 
     if (!response.ok || !data.success) {
       throw new Error(data.error || data.message || `Gagal impor ke Huly (Status ${response.status})`);

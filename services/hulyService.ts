@@ -18,6 +18,14 @@ export interface HulyConfig {
  * - workspacePath: workbench/qa
  * - trackerId: 6a698200809795a4208ea654
  */
+export function normalizeHulyWorkspaceSlug(rawWorkspace: string): string {
+  const cleaned = String(rawWorkspace || '')
+    .trim()
+    .replace(/^\/+|\/+$/g, '')
+    .replace(/^(?:workbench|workspace)\//i, '');
+  return cleaned.split('/')[0] || '';
+}
+
 export function parseHulyUrl(inputUrl: string) {
   if (!inputUrl) return { origin: 'https://huly.app', workspacePath: '', trackerId: '', spaceId: '', suiteId: '' };
   
@@ -31,22 +39,21 @@ export function parseHulyUrl(inputUrl: string) {
     const origin = parsed.origin;
     const pathname = parsed.pathname.replace(/^\/+|\/+$/g, ''); // e.g. "workbench/qa/tracker/6a698200809795a4208ea654/issues"
     
-    // Check if tracker/space path exists e.g. tracker/6a6991253946584506fac9d2
-    const trackerMatch = pathname.match(/tracker\/([a-zA-Z0-9_-]+)/);
+    // Check if tracker/project path exists e.g. tracker/6a6991253946584506fac9d2
+    const trackerMatch = pathname.match(/(?:tracker|project)\/([a-zA-Z0-9_-]+)/);
     const trackerId = trackerMatch ? trackerMatch[1] : '';
 
     // Check if suite path exists e.g. suite/6a6995803946584506facc14
     const suiteMatch = pathname.match(/suite\/([a-zA-Z0-9_-]+)/);
     const suiteId = suiteMatch ? suiteMatch[1] : '';
 
-    // Workspace is everything before "tracker/..." or the full pathname
-    let workspacePath = pathname;
-    if (trackerMatch) {
-      workspacePath = pathname.substring(0, pathname.indexOf('/tracker/')).replace(/^\/+|\/+$/g, '');
-    } else {
-      // Remove trailing /issues or /test-cases if present
-      workspacePath = workspacePath.replace(/\/(issues|test-cases|test-management)$/, '');
+    // Strip leading workbench/ or workspace/ prefix and trailing module paths so only the workspace slug remains (e.g. "qa")
+    let rawWs = pathname.replace(/^(?:workbench|workspace)\//i, '');
+    const moduleSplit = rawWs.search(/\/(?:tracker|project|suite|issues|test-cases|test-management|documents|inbox|chat|drive|hr|recruit|crm|lead)(?:\/|$)/i);
+    if (moduleSplit !== -1) {
+      rawWs = rawWs.substring(0, moduleSplit);
     }
+    const workspacePath = normalizeHulyWorkspaceSlug(rawWs);
 
     return { origin, workspacePath, trackerId, spaceId: trackerId, suiteId };
   } catch {
@@ -54,8 +61,52 @@ export function parseHulyUrl(inputUrl: string) {
   }
 }
 
+export interface HulyProjectInfo {
+  _id: string;
+  identifier: string;
+  name: string;
+}
+
+export interface HulyImportResponse {
+  success: boolean;
+  message: string;
+  successCount?: number;
+  totalCount?: number;
+  project?: HulyProjectInfo;
+  createdItems?: Array<{
+    index: number;
+    id: string;
+    identifier: string;
+    title: string;
+    success: boolean;
+    error?: string;
+  }>;
+  errors?: string[];
+}
+
 /**
- * Directly imports generated Test Cases to Huly Test Management via full-stack server API route.
+ * Fetches available Tracker projects in a Huly workspace via backend @hcengineering/api-client.
+ */
+export async function fetchHulyProjects(params: {
+  serverUrl: string;
+  workspace: string;
+  email: string;
+  password: string;
+}): Promise<HulyProjectInfo[]> {
+  const response = await fetch('/api/huly/projects', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = await response.json();
+  if (!response.ok || !data.success) {
+    throw new Error(data.error || `Gagal mengambil daftar project (Status ${response.status})`);
+  }
+  return data.projects || [];
+}
+
+/**
+ * Directly imports generated Test Cases to Huly Tracker / Test Management via server API route.
  */
 export async function importDirectToHulyApi(params: {
   serverUrl: string;
@@ -63,9 +114,12 @@ export async function importDirectToHulyApi(params: {
   email: string;
   password: string;
   spaceId: string;
+  projectIdentifier?: string;
+  milestoneId?: string;
   suiteId?: string;
+  targetModule?: 'test-management' | 'issues';
   testCases: TestCase[];
-}): Promise<{ success: boolean; message: string; successCount?: number; totalCount?: number; errors?: string[] }> {
+}): Promise<HulyImportResponse> {
   try {
     const response = await fetch('/api/huly/import', {
       method: 'POST',
@@ -322,8 +376,8 @@ export function generateTestCasesCsv(testCases: TestCase[]): string {
 }
 
 /**
- * Generates a standalone Node.js script using @hcengineering/api-client to import
- * all test cases directly into Huly Test Management without manual copy-pasting.
+ * Generates a standalone Node.js script using @hcengineering/api-client, @hcengineering/core, and @hcengineering/rank
+ * matching the verified Huly Tracker Issue importer workflow.
  */
 export function generateHulyNodeScript(
   testCases: TestCase[],
@@ -333,76 +387,145 @@ export function generateHulyNodeScript(
     email?: string;
     password?: string;
     projectId?: string;
+    milestoneId?: string;
   }
 ): string {
   const { origin, workspacePath, trackerId } = parseHulyUrl(config.serverUrl || 'https://huly.app');
   const hulyUrl = origin;
-  const workspace = config.workspaceId || workspacePath || 'YOUR_WORKSPACE_ID';
+  const workspace = normalizeHulyWorkspaceSlug(config.workspaceId || '') || workspacePath || 'qa';
   const email = config.email || 'YOUR_EMAIL@EXAMPLE.COM';
-  const password = config.password || 'YOUR_PASSWORD';
-  const space = config.projectId || trackerId || 'YOUR_PROJECT_NAME';
+  const projectIdentifier = config.projectId || trackerId || 'YOUR_PROJECT_IDENTIFIER';
+  const milestoneId = config.milestoneId || '';
 
   const testCasesData = JSON.stringify(testCases, null, 2);
 
   return `/**
- * Huly Auto-Importer Script for Test Management
+ * Huly Tracker Auto-Importer Script
  *
  * Requirements:
- * 1. Install @hcengineering/api-client:
- *    npm install @hcengineering/api-client
+ * 1. Install dependencies:
+ *    npm install @hcengineering/api-client @hcengineering/core @hcengineering/rank
  *
- * 2. Run this script with Node.js:
+ * 2. Fill in PASSWORD below and run:
  *    node import-huly.js
  */
 
 const { connect } = require('@hcengineering/api-client');
+const { generateId } = require('@hcengineering/core');
+const { makeRank } = require('@hcengineering/rank');
 
 const HULY_URL = ${JSON.stringify(hulyUrl)};
 const WORKSPACE = ${JSON.stringify(workspace)};
 const EMAIL = ${JSON.stringify(email)};
-const PASSWORD = ${JSON.stringify(password)};
-const SPACE = ${JSON.stringify(space)};
+const PASSWORD = process.env.HULY_PASSWORD || 'YOUR_HULY_PASSWORD';
+const PROJECT_QUERY = ${JSON.stringify(projectIdentifier)}; // _id, identifier (e.g. NEW_F), or project name
+const MILESTONE_ID = ${JSON.stringify(milestoneId)};
 
-// Data ${testCases.length} Test Cases dari AI Generator
+const PROJECT_CLASS = 'tracker:class:Project';
+const ISSUE_CLASS = 'tracker:class:Issue';
+
 const testCases = ${testCasesData};
 
-async function importTestCases() {
-  console.log(\`1. Menghubungkan ke Huly Server (\${HULY_URL})...\`);
-  
+function getPriority(priority) {
+  const raw = String(priority || '').trim().toLowerCase();
+  if (['urgent', 'p0', 'p1', 'critical', '1'].includes(raw)) return 1;
+  if (['high', 'p2', '2'].includes(raw)) return 2;
+  if (['low', 'minor', 'p4', '4'].includes(raw)) return 4;
+  return 3;
+}
+
+async function main() {
+  console.log(\`1. Menghubungkan ke Huly (\${HULY_URL})...\`);
+  const client = await connect(HULY_URL, { email: EMAIL, password: PASSWORD, workspace: WORKSPACE });
+
   try {
-    const client = await connect(HULY_URL, {
-      email: EMAIL,
-      password: PASSWORD,
-      workspace: WORKSPACE
-    });
+    console.log('2. Mencari project...');
+    const projects = await client.findAll(PROJECT_CLASS, {});
+    const project = projects.find((p) =>
+      p._id === PROJECT_QUERY ||
+      (p.identifier || '').trim().toLowerCase() === PROJECT_QUERY.toLowerCase() ||
+      (p.name || '').trim().toLowerCase() === PROJECT_QUERY.toLowerCase()
+    );
 
-    console.log(\`2. Berhasil terhubung! Mengunggah \${testCases.length} Test Cases ke Test Management...\`);
+    if (!project) {
+      console.error('[-] Project tidak ditemukan. Daftar project yang ada:');
+      for (const p of projects) console.error(\`    - "\${p.name}"  identifier=\${p.identifier}  _id=\${p._id}\`);
+      return;
+    }
+    console.log(\`[✓] Project: "\${project.name}" (\${project.identifier}) _id=\${project._id}\`);
 
-    let count = 0;
+    const status = project.defaultIssueStatus;
+    if (!status) {
+      console.error('[-] Project tidak punya defaultIssueStatus, import dibatalkan.');
+      return;
+    }
+
+    const lastIssue = await client.findOne(ISSUE_CLASS, { space: project._id }, { sort: { rank: -1 } });
+    let lastRank = lastIssue ? lastIssue.rank : undefined;
+
+    let ok = 0;
+    let fail = 0;
+
     for (const tc of testCases) {
-      count++;
+      const title = (tc.title || '').trim();
+      const scenario = (tc.description || '').trim();
+      if (!title) continue;
+
       try {
-        await client.createDoc({
-          _class: 'test.TestCase',
-          title: tc.title,
-          description: tc.description,
-          priority: tc.priority || 'Normal',
-          space: SPACE
-        });
-        console.log(\`[\${count}/\${testCases.length}] [OK] Success: \${tc.title}\`);
+        const issueId = generateId();
+        const inc = await client.updateDoc(PROJECT_CLASS, 'core:space:Space', project._id, { $inc: { sequence: 1 } }, true);
+        const number = inc.object.sequence;
+        const identifier = \`\${project.identifier}-\${number}\`;
+
+        const description = scenario
+          ? await client.uploadMarkup(ISSUE_CLASS, issueId, 'description', scenario, 'markdown')
+          : null;
+
+        const rank = makeRank(lastRank, undefined);
+        lastRank = rank;
+
+        const data = {
+          title,
+          description,
+          status,
+          number,
+          kind: 'tracker:taskTypes:Issue',
+          identifier,
+          priority: getPriority(tc.priority),
+          assignee: null,
+          component: null,
+          estimation: 0,
+          remainingTime: 0,
+          reportedTime: 0,
+          reports: 0,
+          subIssues: 0,
+          parents: [],
+          childInfo: [],
+          dueDate: null,
+          rank
+        };
+        if (MILESTONE_ID) data.milestone = MILESTONE_ID;
+
+        await client.addCollection(ISSUE_CLASS, project._id, project._id, project._class || PROJECT_CLASS, 'issues', data, issueId);
+        ok++;
+        console.log(\`[OK] \${identifier}: "\${title.substring(0, 40)}" [Priority: \${data.priority}]\`);
       } catch (err) {
-        console.error(\`[\${count}/\${testCases.length}] [ERROR] Gagal mengunggah "\${tc.title}":\`, err.message || err);
+        fail++;
+        console.error(\`[GAGAL] "\${title}" ->\`, err.message);
       }
     }
 
-    console.log('\\n✨ SELESAI! Semua Test Cases berhasil diimpor ke Huly Test Management.');
+    console.log(\`\\nSELESAI! Berhasil: \${ok}, Gagal: \${fail}\`);
+  } finally {
     await client.close();
-  } catch (err) {
-    console.error('❌ Gagal login atau terhubung ke Huly:', err.message || err);
   }
 }
 
-importTestCases();
+main().catch((e) => {
+  console.error('Error:', e.message);
+  process.exit(1);
+});
 `;
 }
+
 

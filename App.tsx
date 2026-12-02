@@ -10,6 +10,9 @@ import {
   generateHulyNodeScript,
   generateTestCasesCsv,
   importDirectToHulyApi,
+  fetchHulyProjects,
+  normalizeHulyWorkspaceSlug,
+  HulyProjectInfo,
 } from './services/hulyService';
 import TextArea from './components/TextArea';
 import Input from './components/Input';
@@ -81,7 +84,7 @@ const App: React.FC = () => {
   // AI Provider & Model Configuration
   const [aiProvider, setAiProvider] = useState<AIProvider>('gemini');
   const [geminiApiKey, setGeminiApiKey] = useState('');
-  const [geminiModel, setGeminiModel] = useState('gemini-2.5-flash');
+  const [geminiModel, setGeminiModel] = useState('gemini-4-hydrogen');
   const [deepseekApiKey, setDeepseekApiKey] = useState('');
   const [deepseekModel, setDeepseekModel] = useState('deepseek-chat');
   const [deepseekBaseUrl, setDeepseekBaseUrl] = useState('https://api.deepseek.com');
@@ -112,16 +115,19 @@ const App: React.FC = () => {
 
   // Huly Integration State
   const [hulyAuthMode, setHulyAuthMode] = useState<'credentials' | 'token'>('credentials');
-  const [hulyServerUrl, setHulyServerUrl] = useState('https://huly.app');
+  const [hulyServerUrl, setHulyServerUrl] = useState('');
   const [hulyEmail, setHulyEmail] = useState('');
   const [hulyPassword, setHulyPassword] = useState('');
   const [hulyToken, setHulyToken] = useState('');
   const [hulyWorkspaceId, setHulyWorkspaceId] = useState('');
   const [hulyProjectId, setHulyProjectId] = useState('');
+  const [hulyMilestoneId, setHulyMilestoneId] = useState('');
   const [hulySuiteId, setHulySuiteId] = useState('');
   const [hulyEndpointUrl, setHulyEndpointUrl] = useState('');
-  const [hulyTargetModule, setHulyTargetModule] = useState<'test-management' | 'issues'>('test-management');
+  const [hulyTargetModule, setHulyTargetModule] = useState<'test-management' | 'issues'>('issues');
   const [isHulyLoggingIn, setIsHulyLoggingIn] = useState(false);
+  const [isFetchingProjects, setIsFetchingProjects] = useState(false);
+  const [hulyProjects, setHulyProjects] = useState<HulyProjectInfo[]>([]);
   const [showAdvancedHulyOptions, setShowAdvancedHulyOptions] = useState(false);
 
   // ClickUp Integration State
@@ -153,7 +159,15 @@ const App: React.FC = () => {
       if (savedGeminiKey) setGeminiApiKey(savedGeminiKey);
 
       const savedGeminiModel = localStorage.getItem('gemini_model');
-      if (savedGeminiModel) setGeminiModel(savedGeminiModel);
+      const supportedGeminiModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+      if (savedGeminiModel && supportedGeminiModels.includes(savedGeminiModel)) {
+        setGeminiModel(savedGeminiModel);
+      } else {
+        setGeminiModel('gemini-4-hydrogen');
+        if (savedGeminiModel) {
+          localStorage.setItem('gemini_model', 'gemini-4-hydrogen');
+        }
+      }
 
       const savedDeepseekKey = localStorage.getItem('deepseek_api_key');
       if (savedDeepseekKey) setDeepseekApiKey(savedDeepseekKey);
@@ -185,16 +199,27 @@ const App: React.FC = () => {
       if (savedPackage) setPackageName(savedPackage);
 
       const savedHulyUrl = localStorage.getItem('huly_server_url');
-      if (savedHulyUrl) setHulyServerUrl(savedHulyUrl);
+      if (savedHulyUrl && savedHulyUrl.trim() !== 'https://huly.app') {
+        setHulyServerUrl(savedHulyUrl);
+      }
 
       const savedHulyEmail = localStorage.getItem('huly_email');
       if (savedHulyEmail) setHulyEmail(savedHulyEmail);
 
       const savedHulyWs = localStorage.getItem('huly_workspace_id');
-      if (savedHulyWs) setHulyWorkspaceId(savedHulyWs);
+      if (savedHulyWs) {
+        const cleanWs = normalizeHulyWorkspaceSlug(savedHulyWs);
+        setHulyWorkspaceId(cleanWs);
+        if (cleanWs !== savedHulyWs) {
+          localStorage.setItem('huly_workspace_id', cleanWs);
+        }
+      }
 
       const savedHulyProj = localStorage.getItem('huly_project_id');
       if (savedHulyProj) setHulyProjectId(savedHulyProj);
+
+      const savedHulyMilestone = localStorage.getItem('huly_milestone_id');
+      if (savedHulyMilestone) setHulyMilestoneId(savedHulyMilestone);
     } catch {
       // Ignore localStorage errors
     }
@@ -219,6 +244,7 @@ const App: React.FC = () => {
       if (hulyEmail) localStorage.setItem('huly_email', hulyEmail);
       if (hulyWorkspaceId) localStorage.setItem('huly_workspace_id', hulyWorkspaceId);
       if (hulyProjectId) localStorage.setItem('huly_project_id', hulyProjectId);
+      if (hulyMilestoneId) localStorage.setItem('huly_milestone_id', hulyMilestoneId);
     } catch {
       // Ignore localStorage errors
     }
@@ -239,6 +265,7 @@ const App: React.FC = () => {
     hulyEmail,
     hulyWorkspaceId,
     hulyProjectId,
+    hulyMilestoneId,
   ]);
 
   const activeAIConfig: AIConfig = {
@@ -323,7 +350,7 @@ const App: React.FC = () => {
 
   // Test API Key Connection
   const handleValidateKey = async () => {
-    if (!activeApiKey) {
+    if (aiProvider !== 'gemini' && !activeApiKey) {
       setError(`Silakan masukkan API Key ${activeProviderLabel} terlebih dahulu.`);
       return;
     }
@@ -357,7 +384,7 @@ const App: React.FC = () => {
 
   const handleGenerate = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!activeApiKey) {
+    if (aiProvider !== 'gemini' && !activeApiKey) {
       setError(`Silakan masukkan API Key ${activeProviderLabel}.`);
       return;
     }
@@ -432,6 +459,10 @@ const App: React.FC = () => {
   };
 
   const handleHulyLogin = async () => {
+    if (!hulyServerUrl.trim()) {
+      setError('Silakan isi Huly Server URL terlebih dahulu (contoh: https://huly.assetfindr.com).');
+      return;
+    }
     if (!hulyEmail || !hulyPassword) {
       setError('Silakan isi Email dan Password Huly Anda.');
       return;
@@ -453,6 +484,38 @@ const App: React.FC = () => {
     }
   };
 
+  const handleFetchHulyProjects = async () => {
+    if (!hulyServerUrl.trim()) {
+      setError('Silakan isi Huly Server URL terlebih dahulu (contoh: https://huly.assetfindr.com).');
+      return;
+    }
+    if (!hulyEmail || !hulyPassword || !hulyWorkspaceId) {
+      setError('Silakan isi Huly Server URL, Workspace ID, Email, dan Password untuk mengambil daftar project.');
+      return;
+    }
+    setIsFetchingProjects(true);
+    setError(null);
+    setSuccessMessage(null);
+    try {
+      const { origin } = parseHulyUrl(hulyServerUrl);
+      const list = await fetchHulyProjects({
+        serverUrl: origin,
+        workspace: hulyWorkspaceId,
+        email: hulyEmail,
+        password: hulyPassword,
+      });
+      setHulyProjects(list);
+      if (list.length > 0 && !hulyProjectId) {
+        setHulyProjectId(list[0].identifier || list[0]._id);
+      }
+      setSuccessMessage(`Ditemukan ${list.length} project di workspace "${hulyWorkspaceId}".`);
+    } catch (err: any) {
+      setError(err.message || 'Gagal mengambil daftar project dari Huly.');
+    } finally {
+      setIsFetchingProjects(false);
+    }
+  };
+
   const handleCreateInHuly = async () => {
     if (testCases.length === 0) {
       setError('Belum ada test case yang dibuat. Silakan generate test case terlebih dahulu.');
@@ -460,16 +523,20 @@ const App: React.FC = () => {
     }
 
     if (hulyAuthMode === 'credentials' || (hulyEmail && hulyPassword)) {
+      if (!hulyServerUrl.trim()) {
+        setError('Silakan isi Huly Server URL (contoh: https://huly.assetfindr.com).');
+        return;
+      }
       if (!hulyEmail || !hulyPassword) {
         setError('Silakan lengkapi Email dan Password Huly.');
         return;
       }
       if (!hulyWorkspaceId) {
-        setError('Silakan isi Workspace ID Huly (contoh: qa atau workbench/qa).');
+        setError('Silakan isi Workspace ID Huly (contoh: qa).');
         return;
       }
       if (!hulyProjectId) {
-        setError('Silakan isi Space ID / Project ID Huly.');
+        setError('Silakan isi Project Identifier (contoh: NEW_F), Nama Project, atau _id Huly.');
         return;
       }
 
@@ -490,10 +557,26 @@ const App: React.FC = () => {
           email: hulyEmail,
           password: hulyPassword,
           spaceId: hulyProjectId,
+          projectIdentifier: hulyProjectId,
+          milestoneId: hulyMilestoneId,
           suiteId: hulySuiteId,
+          targetModule: hulyTargetModule,
           testCases: formattedTestCases,
         });
 
+        if (res.createdItems && res.createdItems.length > 0) {
+          setSyncResults(
+            res.createdItems.map(item => ({
+              success: item.success,
+              id: item.identifier || item.id,
+              message: item.success ? `Created ${item.identifier}` : (item.error || 'Failed')
+            }))
+          );
+        }
+
+        if (res.errors && res.errors.length > 0) {
+          setError(`Sebagian item gagal: ${res.errors.slice(0, 3).join(' | ')}`);
+        }
         setSuccessMessage(res.message);
       } catch (err: any) {
         setError(err.message || 'Gagal mengimpor langsung ke Huly.');
@@ -564,6 +647,7 @@ const App: React.FC = () => {
       email: hulyEmail,
       password: hulyPassword,
       projectId: hulyProjectId,
+      milestoneId: hulyMilestoneId,
     });
     const blob = new Blob([script], { type: 'text/javascript' });
     const url = URL.createObjectURL(blob);
@@ -586,6 +670,7 @@ const App: React.FC = () => {
       email: hulyEmail,
       password: hulyPassword,
       projectId: hulyProjectId,
+      milestoneId: hulyMilestoneId,
     });
     try {
       await navigator.clipboard.writeText(script);
@@ -841,7 +926,7 @@ const App: React.FC = () => {
                     <button
                       type="button"
                       onClick={handleValidateKey}
-                      disabled={isValidatingKey || !geminiApiKey}
+                      disabled={isValidatingKey}
                       className="text-xs text-teal-700 dark:text-teal-400 hover:underline font-medium inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
                     >
                       <RefreshCw className={`w-3 h-3 ${isValidatingKey ? 'animate-spin' : ''}`} />
@@ -855,7 +940,7 @@ const App: React.FC = () => {
                       setGeminiApiKey(e.target.value);
                       setValidationResult(null);
                     }}
-                    placeholder="AIzaSy..."
+                    placeholder="Optional (uses server key) or AIzaSy..."
                   />
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
@@ -863,9 +948,8 @@ const App: React.FC = () => {
                         Model
                       </label>
                       <Select value={geminiModel} onChange={e => setGeminiModel(e.target.value)}>
-                        <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
-                        <option value="gemini-2.5-pro">Gemini 2.5 Pro</option>
-                        <option value="gemini-3-flash-preview">Gemini 3 Flash Preview</option>
+                        <option value="gemini-4-hydrogen">Gemini 4 Hydrogen (Recommended)</option>
+                        <option value="gemini-3.1-flash-lite">Gemini 3.1 Flash Lite (Fast)</option>
                       </Select>
                     </div>
                     <div>
@@ -1128,7 +1212,7 @@ const App: React.FC = () => {
               <Button
                 type="button"
                 onClick={() => handleGenerate()}
-                disabled={isLoading || !activeApiKey}
+                disabled={isLoading || (aiProvider !== 'gemini' && !activeApiKey)}
                 className="w-full py-2.5 text-sm"
               >
                 {isLoading ? (
@@ -1231,8 +1315,11 @@ const App: React.FC = () => {
                     <Input
                       value={hulyServerUrl}
                       onChange={e => handleServerUrlChange(e.target.value)}
-                      placeholder="https://huly.app or https://huly.assetfindr.com"
+                      placeholder="https://huly.assetfindr.com"
                     />
+                    <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+                      Paste URL Huly self-hosted Anda (host, workspace, &amp; project ID otomatis terdeteksi).
+                    </p>
                   </div>
                   <div className="sm:col-span-5">
                     <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1 flex items-center gap-1.5">
@@ -1307,14 +1394,24 @@ const App: React.FC = () => {
                         <span>
                           Direct client via <code className="font-mono text-zinc-700 dark:text-zinc-300">@hcengineering/api-client</code>
                         </span>
-                        <button
-                          type="button"
-                          onClick={handleHulyLogin}
-                          disabled={isHulyLoggingIn || !hulyEmail || !hulyPassword}
-                          className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline disabled:opacity-40 cursor-pointer"
-                        >
-                          {isHulyLoggingIn ? 'Detecting Workspace...' : 'Detect Workspace & Token'}
-                        </button>
+                        <div className="flex items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={handleFetchHulyProjects}
+                            disabled={isFetchingProjects || !hulyServerUrl.trim() || !hulyEmail || !hulyPassword || !hulyWorkspaceId}
+                            className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline disabled:opacity-40 cursor-pointer"
+                          >
+                            {isFetchingProjects ? 'Loading Projects...' : 'Fetch Projects'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleHulyLogin}
+                            disabled={isHulyLoggingIn || !hulyServerUrl.trim() || !hulyEmail || !hulyPassword}
+                            className="text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:underline disabled:opacity-40 cursor-pointer"
+                          >
+                            {isHulyLoggingIn ? 'Detecting...' : 'Detect Token'}
+                          </button>
+                        </div>
                       </div>
                     </div>
                   ) : (
@@ -1332,7 +1429,29 @@ const App: React.FC = () => {
                   )}
                 </div>
 
-                {/* Workspace / Space / Suite */}
+                {/* Fetched Projects Quick Picker */}
+                {hulyProjects.length > 0 && (
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400">
+                      Select Detected Huly Project
+                    </label>
+                    <Select
+                      value={hulyProjects.some(p => p.identifier === hulyProjectId || p._id === hulyProjectId) ? hulyProjectId : ''}
+                      onChange={e => {
+                        if (e.target.value) setHulyProjectId(e.target.value);
+                      }}
+                    >
+                      <option value="">-- Choose a project ({hulyProjects.length}) --</option>
+                      {hulyProjects.map(p => (
+                        <option key={p._id} value={p.identifier || p._id}>
+                          {p.name} ({p.identifier})
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                )}
+
+                {/* Workspace / Project Identifier / Milestone or Suite */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
@@ -1341,29 +1460,46 @@ const App: React.FC = () => {
                     <Input
                       value={hulyWorkspaceId}
                       onChange={e => setHulyWorkspaceId(e.target.value)}
+                      onBlur={() => {
+                        const normalized = normalizeHulyWorkspaceSlug(hulyWorkspaceId);
+                        if (normalized !== hulyWorkspaceId) setHulyWorkspaceId(normalized);
+                      }}
                       placeholder="e.g. qa"
                     />
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
-                      Space / Project ID
+                      Project Identifier / Name / ID
                     </label>
                     <Input
                       value={hulyProjectId}
                       onChange={e => setHulyProjectId(e.target.value)}
-                      placeholder="6a699125394658..."
+                      placeholder="e.g. NEW_F or New Feature"
                     />
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
-                      Test Suite ID (Optional)
-                    </label>
-                    <Input
-                      value={hulySuiteId}
-                      onChange={e => setHulySuiteId(e.target.value)}
-                      placeholder="6a699580394658..."
-                    />
-                  </div>
+                  {hulyTargetModule === 'issues' ? (
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                        Milestone ID (Optional)
+                      </label>
+                      <Input
+                        value={hulyMilestoneId}
+                        onChange={e => setHulyMilestoneId(e.target.value)}
+                        placeholder="Leave empty if none"
+                      />
+                    </div>
+                  ) : (
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                        Test Suite ID (Optional)
+                      </label>
+                      <Input
+                        value={hulySuiteId}
+                        onChange={e => setHulySuiteId(e.target.value)}
+                        placeholder="6a699580394658..."
+                      />
+                    </div>
+                  )}
                 </div>
 
                 <div>
@@ -1380,7 +1516,7 @@ const App: React.FC = () => {
                       <Input
                         value={hulyEndpointUrl}
                         onChange={e => setHulyEndpointUrl(e.target.value)}
-                        placeholder={`${hulyServerUrl.replace(/\/+$/, '')}/v1/issues`}
+                        placeholder={`${(hulyServerUrl.trim() ? parseHulyUrl(hulyServerUrl).origin : 'https://huly.assetfindr.com')}/v1/issues`}
                       />
                     </div>
                   )}
@@ -1410,17 +1546,19 @@ const App: React.FC = () => {
                     </Button>
 
                     <a
-                      href={
-                        hulyWorkspaceId
-                          ? hulyTargetModule === 'test-management'
-                            ? hulyProjectId
-                              ? `${hulyServerUrl.replace(/\/+$/, '')}/workspace/${hulyWorkspaceId}/project/${hulyProjectId}/test-cases`
-                              : `${hulyServerUrl.replace(/\/+$/, '')}/workspace/${hulyWorkspaceId}/test-management`
-                            : hulyProjectId
-                              ? `${hulyServerUrl.replace(/\/+$/, '')}/workspace/${hulyWorkspaceId}/project/${hulyProjectId}/issues`
-                              : `${hulyServerUrl.replace(/\/+$/, '')}/workspace/${hulyWorkspaceId}/issues`
-                          : hulyServerUrl
-                      }
+                      href={(() => {
+                        const base = hulyServerUrl.trim() ? parseHulyUrl(hulyServerUrl).origin : 'https://huly.app';
+                        const wsSlug = normalizeHulyWorkspaceSlug(hulyWorkspaceId);
+                        if (!wsSlug) return base;
+                        if (hulyTargetModule === 'test-management') {
+                          return hulyProjectId
+                            ? `${base}/workbench/${wsSlug}/test-management`
+                            : `${base}/workbench/${wsSlug}/test-management`;
+                        }
+                        return hulyProjectId
+                          ? `${base}/workbench/${wsSlug}/tracker/${hulyProjectId}/issues`
+                          : `${base}/workbench/${wsSlug}/issues`;
+                      })()}
                       target="_blank"
                       rel="noreferrer"
                       className="py-2.5 px-4 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 rounded-lg text-xs font-semibold border border-zinc-200 dark:border-zinc-700 transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"

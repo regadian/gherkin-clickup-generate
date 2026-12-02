@@ -1,34 +1,4 @@
-import { GoogleGenAI, Type } from '@google/genai';
 import { TestCase, AutomationCode, Attachment, AIConfig, QAPersona } from '../types';
-
-const testCaseSchema = {
-  type: Type.OBJECT,
-  properties: {
-    test_cases: {
-      type: Type.ARRAY,
-      description: 'An array of test case objects.',
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          title: {
-            type: Type.STRING,
-            description: 'A concise, descriptive title for the test case. Do NOT add any prefix like "TC-XXX".'
-          },
-          description: {
-            type: Type.STRING,
-            description: "The full test case in Gherkin format. IMPORTANT: You MUST use an explicit newline character ('\\n') to separate each keyword (Feature:, Scenario:, Given, When, Then, And).",
-          },
-          priority: {
-            type: Type.STRING,
-            description: 'The priority of the test case. Must be one of: "Urgent", "High", "Medium", "Low".',
-          },
-        },
-        required: ['title', 'description', 'priority'],
-      },
-    },
-  },
-  required: ['test_cases'],
-};
 
 export const QA_PERSONA_DESCRIPTIONS: Record<QAPersona, { title: string; hint: string; instruction: string }> = {
   'comprehensive': {
@@ -84,7 +54,11 @@ Your task is to generate clean, highly organized, and non-redundant Gherkin test
 
 ${personaConfig.instruction}
 
-General QA Rules:
+General QA & Point-of-View Rules:
+- STRICT THIRD-PERSON POV ONLY: Always write every Gherkin step (Given, When, Then, And, But) from a third-person point of view using "User" or the specific actor/role name (e.g., "User", "Admin", "Staff", "Customer", "the system").
+- NEVER use first-person pronouns ("I", "my", "me", "we", "our", "us", "Saya", "Aku").
+  - Correct: "Given User is logged into the application" / "When User clicks the Submit button" / "Then the system displays the confirmation message"
+  - Forbidden: "Given I am logged in" / "When I click..." / "Then I should see..."
 - Avoid redundant scenarios.
 - Do not repeat identical Given or Preconditions unless necessary.
 - Focus on meaningful business coverage, not trivial UI noise.
@@ -94,10 +68,10 @@ General QA Rules:
   Background: (optional, only if reusable preconditions exist)
   Scenario: [Scenario Title]
   Scenario Outline: (if parameterized)
-    Given ...
-    When ...
-    Then ...
-    And ...
+    Given User is logged in and on the [Page Name]
+    When User performs [Action]
+    Then the system displays [Expected Result]
+    And User sees [Additional Verification]
     Examples:
       | param | expected |
 
@@ -110,7 +84,7 @@ You MUST respond with a JSON object strictly conforming to this schema:
   "test_cases": [
     {
       "title": "Concise Descriptive Title (Without TC- prefix)",
-      "description": "Full Gherkin text with explicit \\n newlines between Feature, Scenario, Given, When, Then, And",
+      "description": "Full Gherkin text in third-person POV ('Given User ...') with explicit \\n newlines between Feature, Scenario, Given, When, Then, And",
       "priority": "High" | "Medium" | "Low" | "Urgent"
     }
   ]
@@ -204,53 +178,39 @@ async function generateViaDeepSeek(
 }
 
 /**
- * Generate test cases via Google Gemini
+ * Generate test cases via Google Gemini (Server-Side Route)
  */
 async function generateViaGemini(
   featureDescription: string,
   config: AIConfig,
   attachments: Attachment[]
 ): Promise<TestCase[]> {
-  const apiKey = config.geminiApiKey?.trim();
-  if (!apiKey) {
-    throw new Error('Gemini API Key is required. Please provide it in the API Key input.');
-  }
-
-  const ai = new GoogleGenAI({ apiKey });
-  const contentParts: any[] = [];
+  const apiKey = config.geminiApiKey?.trim() || undefined;
   const systemPrompt = getSystemInstruction(config.qaPersona, config.customInstructions);
+  const modelName = config.geminiModel || 'gemini-4-hydrogen';
 
-  if (featureDescription) {
-    contentParts.push({ text: `Feature Details & Specifications:\n${featureDescription}` });
-  } else {
-    contentParts.push({ text: 'Generate test cases based on the provided attachments and specifications.' });
-  }
-
-  // Add all attachments to prompt
-  if (attachments && attachments.length > 0) {
-    attachments.forEach(att => {
-      contentParts.push({
-        inlineData: {
-          mimeType: att.mimeType,
-          data: att.data,
-        }
-      });
-    });
-  }
-
-  const modelName = config.geminiModel || 'gemini-2.5-flash';
-
-  const response = await ai.models.generateContent({
-    model: modelName,
-    contents: { parts: contentParts },
-    config: {
+  const response = await fetch('/api/ai/gemini/generate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      apiKey,
+      model: modelName,
+      featureDescription,
+      attachments,
       systemInstruction: systemPrompt,
-      responseMimeType: 'application/json',
-      responseSchema: testCaseSchema,
-    },
+    }),
   });
 
-  const rawText = response.text?.trim() || '';
+  const resJson = await response.json();
+  if (!response.ok || !resJson.success) {
+    throw new Error(resJson.error || `Gemini API returned HTTP ${response.status}`);
+  }
+
+  const rawText = (resJson.text || '').trim();
+  if (!rawText) {
+    throw new Error('Gemini returned an empty response.');
+  }
+
   return parseTestCasesJson(rawText);
 }
 
@@ -526,18 +486,19 @@ Respond with a JSON object:
       stepDefinition: parsed.stepDefinition || parsed.step_definition_code || ''
     };
   } else {
-    const apiKey = config.geminiApiKey?.trim();
-    if (!apiKey) throw new Error('Gemini API Key is required');
-    const ai = new GoogleGenAI({ apiKey });
-    const response = await ai.models.generateContent({
-      model: config.geminiModel || 'gemini-2.5-pro',
-      contents: { parts: [{ text: prompt }] },
-      config: {
-        systemInstruction: "You are an expert Senior Automation Engineer. Respond in JSON with pageObject and stepDefinition keys.",
-        responseMimeType: "application/json",
-      },
+    const apiKey = config.geminiApiKey?.trim() || undefined;
+    const res = await fetch('/api/ai/gemini/automation', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        apiKey,
+        model: config.geminiModel || 'gemini-4-hydrogen',
+        prompt,
+      }),
     });
-    const parsed = JSON.parse(response.text || '{}');
+    const data = await res.json();
+    if (!res.ok || !data.success) throw new Error(data.error || 'Failed to generate automation code');
+    const parsed = JSON.parse(data.text || '{}');
     return {
       pageObject: parsed.pageObject || parsed.page_object_code || '',
       stepDefinition: parsed.stepDefinition || parsed.step_definition_code || ''

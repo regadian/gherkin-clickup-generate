@@ -1,92 +1,16 @@
-
-import { GoogleGenAI, Type } from "@google/genai";
 import { TestCase, AutomationCode, Attachment } from "../types";
 
-const testCaseSchema = {
-  type: Type.OBJECT,
-  properties: {
-    test_cases: {
-      type: Type.ARRAY,
-      description: 'An array of test case objects.',
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          title: {
-            type: Type.STRING,
-            description: 'A concise, descriptive title for the test case. Do NOT add any prefix like "TC-XXX".'
-          },
-          description: {
-            type: Type.STRING,
-            description: "The full test case in Gherkin format. IMPORTANT: You MUST use an explicit newline character ('\\n') to separate each keyword (Feature:, Scenario:, Given, When, Then, And).",
-          },
-          priority: {
-            type: Type.STRING,
-            description: 'The priority of the test case. Must be one of: "Urgent", "High", "Medium", "Low".',
-          },
-        },
-        required: ['title', 'description', 'priority'],
-      },
-    },
-  },
-  required: ['test_cases'],
-};
-
 export async function generateTestCases(
-    featureDescription: string, 
-    apiKey: string,
-    attachments: Attachment[]
+  featureDescription: string,
+  apiKey: string,
+  attachments: Attachment[]
 ): Promise<TestCase[]> {
-  if (!apiKey) {
-    throw new Error("Google Gemini API Key was not provided. Please enter it in the input field.");
-  }
-
-  // Validate the API key format to support both legacy (AIzaSy) and modern standalone (AQ.) formats.
-  const trimmedKey = apiKey.trim();
-  if (!trimmedKey.startsWith("AIzaSy") && !trimmedKey.startsWith("AQ.")) {
-    throw new Error(
-      "Format API Key Gemini tidak valid! API Key Gemini resmi selalu diawali dengan 'AIzaSy' atau 'AQ.' (contoh: AQ.Ab8R...).\n\n" +
-      "Jika token Anda diawali dengan hal lain, silakan periksa kembali apakah Anda menyalin kunci yang benar dari Google AI Studio.\n\n" +
-      "Cara mendapatkan API Key Gemini yang benar:\n" +
-      "1. Buka https://aistudio.google.com/\n" +
-      "2. Login dengan akun Google Anda.\n" +
-      "3. Klik 'Get API key' di kiri atas, lalu buat API key baru.\n" +
-      "4. Salin kodenya yang diawali dengan 'AQ.' atau 'AIzaSy' dan tempel di sini."
-    );
-  }
-  
-  const ai = new GoogleGenAI({ apiKey: trimmedKey });
-
-  const contentParts: any[] = [];
-
-  const instructions = "Review the provided feature details and attachments. Generate optimized, non-redundant Gherkin test cases following the Senior QA Engineer guidelines.";
-
-  if (featureDescription) {
-    contentParts.push({ text: `${instructions}\n\nFeature Details:\n${featureDescription}`});
-  } else {
-    contentParts.push({ text: instructions });
-  }
-
-  // Add all attachments to the prompt
-  if (attachments && attachments.length > 0) {
-    attachments.forEach(att => {
-      contentParts.push({
-          inlineData: {
-              mimeType: att.mimeType,
-              data: att.data,
-          }
-      });
-    });
-  }
-
-  const response = await ai.models.generateContent({
-    model: 'gemini-3-flash-preview',
-    contents: { parts: contentParts },
-    config: {
-      systemInstruction: `Act as a Senior QA Engineer.
+  const systemInstruction = `Act as a Senior QA Engineer.
 
 Generate Gherkin test cases based on the provided requirement.
 
 Rules:
+- STRICT THIRD-PERSON POV ONLY: Always use third-person point of view ("User", "Admin", "the system", etc.) in Given/When/Then/And steps. NEVER use first-person pronouns ("I", "my", "me", "we", "our"). Example: "Given User is logged in", "When User clicks Save", "Then the system saves the record".
 - Avoid redundant scenarios.
 - Do not repeat identical Given or Preconditions unless necessary.
 - Combine similar validations into Scenario Outline when applicable.
@@ -112,6 +36,9 @@ Feature:
 Background: (only if reusable)
 Scenario:
 Scenario Outline:
+  Given User ...
+  When User ...
+  Then the system ...
 
 Output must:
 - Be structured
@@ -126,47 +53,51 @@ Additional Rules:
 - Prefer parameterization over duplicated scenarios.
 - Each scenario must have unique coverage value.
 
-Respond ONLY with a JSON object following the provided schema.`,
-      responseMimeType: 'application/json',
-      responseSchema: testCaseSchema,
-    },
+Respond ONLY with a JSON object following the provided schema.`;
+
+  const response = await fetch('/api/ai/gemini/generate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      apiKey: apiKey?.trim() || undefined,
+      model: 'gemini-4-hydrogen',
+      featureDescription,
+      attachments,
+      systemInstruction,
+    }),
   });
 
+  const data = await response.json();
+  if (!response.ok || !data.success) {
+    throw new Error(data.error || `Gemini API request failed (HTTP ${response.status})`);
+  }
+
   try {
-    const jsonString = response.text.trim();
+    const jsonString = (data.text || '').trim();
     const parsed = JSON.parse(jsonString);
     if (parsed.test_cases && Array.isArray(parsed.test_cases)) {
-        return parsed.test_cases.filter((tc: any) => tc.title && tc.description && tc.priority).map((tc: any) => ({
+      return parsed.test_cases
+        .filter((tc: any) => tc.title && tc.description && tc.priority)
+        .map((tc: any) => ({
           ...tc,
-          description: typeof tc.description === 'string' ? tc.description.replace(/\\n/g, '\n').replace(/\r\n/g, '\n') : tc.description
+          description:
+            typeof tc.description === 'string'
+              ? tc.description.replace(/\\n/g, '\n').replace(/\r\n/g, '\n')
+              : tc.description,
         }));
     }
     throw new Error("Invalid JSON structure received from API.");
-  } catch (error) {
-    console.error("Failed to parse Gemini response:", response.text);
+  } catch {
     throw new Error("Could not parse the generated test cases. The API might have returned an unexpected format.");
   }
 }
 
 export async function generateAutomationCode(
-    gherkinScenarios: string,
-    apiKey: string,
-    context: { pageObject: string; stepDefinition: string; helper: string; }
+  gherkinScenarios: string,
+  apiKey: string,
+  context: { pageObject: string; stepDefinition: string; helper: string }
 ): Promise<AutomationCode> {
-    if (!apiKey) {
-        throw new Error("Google Gemini API Key was not provided. Please enter it in the input field.");
-    }
-
-    const trimmedKey = apiKey.trim();
-    if (!trimmedKey.startsWith("AIzaSy") && !trimmedKey.startsWith("AQ.")) {
-        throw new Error(
-          "Format API Key Gemini tidak valid! API Key Gemini resmi selalu diawali dengan 'AIzaSy' atau 'AQ.'."
-        );
-    }
-    
-    const ai = new GoogleGenAI({ apiKey: trimmedKey });
-
-    const prompt = `
+  const prompt = `
 **GHERKIN SCENARIOS:**
 ${gherkinScenarios}
 
@@ -184,16 +115,22 @@ ${context.stepDefinition || '// No example provided.'}
 
 **INSTRUCTIONS:**
 Generate Playwright automation code matching these patterns.
-    `;
-    
-    const response = await ai.models.generateContent({
-        model: 'gemini-3-pro-preview',
-        contents: { parts: [{ text: prompt }] },
-        config: {
-          systemInstruction: "You are an expert Senior Automation Engineer. Respond in JSON with page_object_code and step_definition_code.",
-          responseMimeType: "application/json",
-        },
-    });
+  `;
 
-    return JSON.parse(response.text);
+  const response = await fetch('/api/ai/gemini/automation', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      apiKey: apiKey?.trim() || undefined,
+      model: 'gemini-4-hydrogen',
+      prompt,
+    }),
+  });
+
+  const data = await response.json();
+  if (!response.ok || !data.success) {
+    throw new Error(data.error || `Gemini API request failed (HTTP ${response.status})`);
+  }
+
+  return JSON.parse(data.text || '{}');
 }

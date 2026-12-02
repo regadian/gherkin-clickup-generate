@@ -7,6 +7,8 @@
       "dependencies": {
         "@google/genai": "^1.28.0",
         "@hcengineering/api-client": "^0.7.423",
+        "@hcengineering/core": "^0.7.423",
+        "@hcengineering/rank": "^0.7.423",
         "@tailwindcss/vite": "^4.2.4",
         "cors": "^2.8.6",
         "express": "^5.2.1",
@@ -148,6 +150,8 @@
     "@hcengineering/measurements": ["@hcengineering/measurements@0.7.423", "", {}, "sha512-miQGTdEr47ha/3cJX3MFbqbfSgnK277yTSCJ+4evTRlEAM1WvcqxBrHB+vDTJxt3enj9hCGdX39BtpLNvDR2gQ=="],
 
     "@hcengineering/platform": ["@hcengineering/platform@0.7.423", "", { "dependencies": { "intl-messageformat": "^10.7.14" } }, "sha512-X+QYV5vuS4KrRAeLYzv6+eVSEU7MzOe2+Tb4aFFruM6NDDhq38iFQ3qTuKI1cuzgwefWNKKeZh8x41VIIkrF4w=="],
+
+    "@hcengineering/rank": ["@hcengineering/rank@0.7.423", "", { "dependencies": { "@hcengineering/core": "^0.7.423", "lexorank": "~1.0.4" } }, "sha512-/Kc4LjpaboHoZGGMl2Bt/IaeQskzeN37VzMBBgv8HbrBmOW8P3Wfbvj5alq6KvyyvtZhnjoODL3zTE20EAYYJg=="],
 
     "@hcengineering/rpc": ["@hcengineering/rpc@0.7.423", "", { "dependencies": { "@hcengineering/core": "^0.7.423", "@hcengineering/platform": "^0.7.423", "msgpackr": "^1.11.2" } }, "sha512-exoPef84nB3bNTEIP0yX4kIQIjUkfxpGvVceu/tsAoljSEqrwjpxGfJbqSbbeRcYpjWQ7jPIOAJuj9BiMLEhVw=="],
 
@@ -578,6 +582,8 @@
     "jwa": ["jwa@2.0.1", "", { "dependencies": { "buffer-equal-constant-time": "^1.0.1", "ecdsa-sig-formatter": "1.0.11", "safe-buffer": "^5.0.1" } }, "sha512-hRF04fqJIP8Abbkq5NKGN0Bbr3JxlQ+qhZufXVr0DvujKy93ZCbXZMHDL4EOtodSbCWxOqR8MS1tXA5hwqCXDg=="],
 
     "jws": ["jws@4.0.1", "", { "dependencies": { "jwa": "^2.0.1", "safe-buffer": "^5.0.1" } }, "sha512-EKI/M/yqPncGUUh44xz0PxSidXFr/+r0pA70+gIYhjv+et7yxM+s29Y+VGDkovRofQem0fs7Uvf4+YmAdyRduA=="],
+
+    "lexorank": ["lexorank@1.0.5", "", {}, "sha512-K1B/Yr/gIU0wm68hk/yB0p/mv6xM3ShD5aci42vOwcjof8slG8Kpo3Q7+1WTv7DaRHKWRgLPqrFDt+4GtuFAtA=="],
 
     "lightningcss": ["lightningcss@1.32.0", "", { "dependencies": { "detect-libc": "^2.0.3" }, "optionalDependencies": { "lightningcss-android-arm64": "1.32.0", "lightningcss-darwin-arm64": "1.32.0", "lightningcss-darwin-x64": "1.32.0", "lightningcss-freebsd-x64": "1.32.0", "lightningcss-linux-arm-gnueabihf": "1.32.0", "lightningcss-linux-arm64-gnu": "1.32.0", "lightningcss-linux-arm64-musl": "1.32.0", "lightningcss-linux-x64-gnu": "1.32.0", "lightningcss-linux-x64-musl": "1.32.0", "lightningcss-win32-arm64-msvc": "1.32.0", "lightningcss-win32-x64-msvc": "1.32.0" } }, "sha512-NXYBzinNrblfraPGyrbPoD19C1h9lfI/1mzgWYvXUTe414Gz/X1FD2XBZSZM7rRTrMA8JL3OtAaGifrIKhQ5yQ=="],
 
